@@ -95,6 +95,25 @@ fn op_ctx<'a>(state: &'a AppState, jobs: &'a JobsState) -> operations::Operation
     }
 }
 
+/// Runs an operation on a blocking worker thread. A plain (non-async)
+/// Tauri command runs on the main thread, so one that waits on the network
+/// (DLsite) or walks and probes a folder froze the whole window until it
+/// returned: clicks, playback UI and repaint included.
+async fn op_off_main<O>(app: AppHandle, input: O::Input) -> Result<O::Output, String>
+where
+    O: operations::Operation + 'static,
+    O::Input: Send + 'static,
+    O::Output: Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let jobs = app.state::<JobsState>();
+        operations::invoke::<O>(&op_ctx(&state, &jobs), input).map_err(|e| e.message)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Extensions accepted by the media picker in App.tsx.
 const MEDIA_EXTENSIONS: &[&str] = &[
     "mp3", "m4a", "wav", "flac", "ogg", "opus", "aac", "m4b", "mp4", "m4v", "webm", "mkv", "mov",
@@ -142,13 +161,21 @@ fn list_sources() -> Vec<sources::SourceInfo> {
 
 // Library browser (PR #14): same Operation Registry path as CLI and MCP.
 #[tauri::command]
-fn source_get_work(
+async fn source_get_work(
     input: operations::SourceGetWorkInput,
-    state: State<AppState>,
-    jobs: State<JobsState>,
+    app: AppHandle,
 ) -> Result<sources::Work, String> {
-    operations::invoke::<operations::SourceGetWork>(&op_ctx(&state, &jobs), input)
-        .map_err(|e| e.message)
+    op_off_main::<operations::SourceGetWork>(app, input).await
+}
+
+/// DLsite keyword / RJ search for the Discover rail (was invoked by the UI
+/// but never registered, so search always failed).
+#[tauri::command]
+async fn source_search(
+    input: operations::SourceSearchInput,
+    app: AppHandle,
+) -> Result<Vec<sources::Work>, String> {
+    op_off_main::<operations::SourceSearch>(app, input).await
 }
 
 // DLsite account (sign-in itself: sources::dlsite_auth::dlsite_login_open/finish).
@@ -174,22 +201,17 @@ fn dlsite_logout(
 }
 
 #[tauri::command]
-fn dlsite_library(
-    state: State<AppState>,
-    jobs: State<JobsState>,
-) -> Result<Vec<sources::dlsite_auth::OwnedWork>, String> {
-    operations::invoke::<operations::DlsiteLibrary>(&op_ctx(&state, &jobs), operations::NoInput {})
-        .map_err(|e| e.message)
+async fn dlsite_library(app: AppHandle) -> Result<Vec<sources::dlsite_auth::OwnedWork>, String> {
+    op_off_main::<operations::DlsiteLibrary>(app, operations::NoInput {}).await
 }
 
 #[tauri::command]
-fn download_enqueue(
+async fn download_enqueue(
     input: operations::DownloadEnqueueInput,
-    state: State<AppState>,
-    jobs: State<JobsState>,
+    app: AppHandle,
 ) -> Result<operations::DownloadQueued, String> {
-    operations::invoke::<operations::DownloadEnqueue>(&op_ctx(&state, &jobs), input)
-        .map_err(|e| e.message)
+    // Owned DLsite downloads check the purchase list over the network first.
+    op_off_main::<operations::DownloadEnqueue>(app, input).await
 }
 
 #[tauri::command]
@@ -223,7 +245,15 @@ fn download_retry(
 }
 
 #[tauri::command]
-fn import_media(path: String, app: AppHandle, state: State<AppState>) -> Result<MediaItem, String> {
+async fn import_media(path: String, app: AppHandle) -> Result<MediaItem, String> {
+    // Probing decodes the file header; keep it off the main thread.
+    tauri::async_runtime::spawn_blocking(move || import_media_blocking(path, app))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn import_media_blocking(path: String, app: AppHandle) -> Result<MediaItem, String> {
+    let state = app.state::<AppState>();
     let validated = validate_ipc_path(&path, MEDIA_EXTENSIONS, "media")?;
     if !validated.is_file() {
         return Err(format!("media file does not exist: {path}"));
@@ -320,16 +350,9 @@ fn seed_sidecar_subtitles(
 }
 
 #[tauri::command]
-fn import_folder(
-    path: String,
-    state: State<AppState>,
-    jobs: State<JobsState>,
-) -> Result<Vec<MediaItem>, String> {
-    operations::invoke::<operations::MediaImportFolder>(
-        &op_ctx(&state, &jobs),
-        operations::MediaImportFolderInput { path },
-    )
-    .map_err(|e| e.message)
+async fn import_folder(path: String, app: AppHandle) -> Result<Vec<MediaItem>, String> {
+    op_off_main::<operations::MediaImportFolder>(app, operations::MediaImportFolderInput { path })
+        .await
 }
 
 #[tauri::command]
@@ -1922,6 +1945,7 @@ pub fn run() {
             import_folder,
             list_sources,
             source_get_work,
+            source_search,
             download_enqueue,
             download_list,
             download_cancel,

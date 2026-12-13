@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, State, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, Url, WebviewUrl, WebviewWindowBuilder};
 
 use super::dlsite_auth;
 use super::web_video;
@@ -208,10 +208,11 @@ pub struct WebVideoQueued {
 }
 
 /// Queues a YouTube / Bilibili / Douyin / TikTok page for download and import.
+/// Async on purpose: reading a webview's cookies from a sync command (which
+/// runs on the main thread) deadlocks on Windows (Tauri cookies_for_url docs).
 #[tauri::command]
-pub fn web_video_enqueue(
+pub async fn web_video_enqueue(
     app: AppHandle,
-    jobs: State<JobsState>,
     url: String,
     dest_dir: String,
     media: Option<String>,
@@ -231,6 +232,7 @@ pub fn web_video_enqueue(
         _ => "audio",
     };
     let cookies = export_cookies(&app, site);
+    let jobs = app.state::<JobsState>();
     let job = jobs
         .0
         .submit(

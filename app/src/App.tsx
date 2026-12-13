@@ -1317,8 +1317,47 @@ export default function App() {
             {settingsTab === "dictionary" && <DictionaryPanel />}
             {settingsTab === "updates" && <DesktopUpdater visible />}
           </div>
-        ) : mediaWorkspaceVisible ? (
-          <section className="content media-workspace">
+        ) : mediaWorkspaceVisible ? null : activeRail === "jobs" ? (
+          <JobsView media={items} />
+        ) : activeRail === "discover" ? (
+          <div style={{ overflowY: "auto", minHeight: 0 }}>
+            <DlsiteAccount />
+            <LibraryBrowser onQueued={() => setActiveRail("downloads")} />
+          </div>
+        ) : activeRail === "downloads" ? (
+          <DownloadsView onImported={() => void refreshLibrary()} />
+        ) : (
+          <section className="content section-placeholder">
+            {activeRail === "home" && (
+              <GetStarted
+                progress={getStartedProgress}
+                onOpen={(step) =>
+                  step === "import"
+                    ? void importFiles()
+                    : setActiveRail(step.endsWith("Provider") ? "settings" : "studio")
+                }
+              />
+            )}
+            <p className="eyebrow">{activeRail.toUpperCase()}</p>
+            <h2>
+              Continue where you left off.
+            </h2>
+            <p>
+              The global player stays alive while product surfaces change. This is the
+              Workbench contract, not a page-based player.
+            </p>
+            {current && (
+              <button className="secondary" onClick={() => setActiveRail("library")}>
+                Return to {current.title}
+              </button>
+            )}
+          </section>
+        )}
+        {(mediaWorkspaceVisible || current) && (
+          // Kept mounted (hidden) on other rails while media is open, so the
+          // <audio>/<video> element and playback survive navigation and the
+          // player bar keeps working (the "global player" contract).
+          <section className="content media-workspace" hidden={!mediaWorkspaceVisible}>
             <div className={`hero ${current?.media_type === "video" ? "video-hero" : ""}`}>
               {(!current || current.media_type === "audio") && (
                 <div className="artwork">
@@ -1492,41 +1531,6 @@ export default function App() {
                   onMouseUp={(event) => void lookupSelection(event)}
                 />
               </>
-            )}
-          </section>
-        ) : activeRail === "jobs" ? (
-          <JobsView media={items} />
-        ) : activeRail === "discover" ? (
-          <div style={{ overflowY: "auto", minHeight: 0 }}>
-            <DlsiteAccount />
-            <LibraryBrowser onQueued={() => setActiveRail("downloads")} />
-          </div>
-        ) : activeRail === "downloads" ? (
-          <DownloadsView onImported={() => void refreshLibrary()} />
-        ) : (
-          <section className="content section-placeholder">
-            {activeRail === "home" && (
-              <GetStarted
-                progress={getStartedProgress}
-                onOpen={(step) =>
-                  step === "import"
-                    ? void importFiles()
-                    : setActiveRail(step.endsWith("Provider") ? "settings" : "studio")
-                }
-              />
-            )}
-            <p className="eyebrow">{activeRail.toUpperCase()}</p>
-            <h2>
-              Continue where you left off.
-            </h2>
-            <p>
-              The global player stays alive while product surfaces change. This is the
-              Workbench contract, not a page-based player.
-            </p>
-            {current && (
-              <button className="secondary" onClick={() => setActiveRail("library")}>
-                Return to {current.title}
-              </button>
             )}
           </section>
         )}

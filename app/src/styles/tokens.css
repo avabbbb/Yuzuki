@@ -666,6 +666,7 @@ textarea:focus, input:focus, select:focus {
 .rail { grid-area: rail; }
 .sidebar { grid-area: sidebar; }
 .main { grid-area: main; }
+.media-workspace[hidden] { display: none; }
 .inspector { grid-area: inspector; }
 .playerbar { grid-area: player; }
 .workbench {
