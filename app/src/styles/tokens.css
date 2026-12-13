@@ -615,28 +615,185 @@ textarea:focus, input:focus, select:focus {
 }
 .volume-control input { width: 82px; }
 
+/* Responsive layout. Areas are named so a hidden column never swallows <main>. */
+.rail { grid-area: rail; }
+.sidebar { grid-area: sidebar; }
+.main { grid-area: main; }
+.inspector { grid-area: inspector; }
+.playerbar { grid-area: player; }
+.workbench {
+  grid-template-areas:
+    "rail sidebar main inspector"
+    "player player player player";
+}
+.drawer-backdrop { display: none; }
+.drawer-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 2;
+  width: 40px;
+  height: 40px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 20px;
+}
+.drawer-close:hover { color: var(--text); background: var(--surface-hover); }
+.player-meta button { white-space: nowrap; }
+.settings-tabs-compact { display: none; }
+
+/* Narrow (tablets, split windows): the inspector slides over the content. */
 @media (max-width: 1080px) {
   .workbench {
-    --inspector-width: 0px !important;
-    grid-template-columns: 50px var(--sidebar-width) minmax(360px, 1fr) 0px;
+    grid-template-columns: 50px var(--sidebar-width) minmax(0, 1fr);
+    grid-template-areas:
+      "rail sidebar main"
+      "player player player";
   }
-  .inspector { display: none; }
-  .chrome-button:last-child { opacity: 0.45; }
-  .playerbar { grid-template-columns: minmax(140px, 0.8fr) minmax(300px, 1.6fr) minmax(140px, 0.8fr); }
+  .inspector,
+  .inspector-hidden .inspector {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 72px;
+    width: min(380px, 92vw);
+    z-index: 30;
+    opacity: 1;
+    padding: 20px 16px;
+    pointer-events: auto;
+    border-left: 1px solid var(--line);
+    box-shadow: -18px 0 40px rgba(0, 0, 0, 0.22);
+    transform: translateX(105%);
+    visibility: hidden;
+    transition: transform 180ms ease, visibility 0s linear 180ms;
+  }
+  .drawer-inspector .inspector {
+    transform: none;
+    visibility: visible;
+    transition: transform 180ms ease;
+  }
+  .inspector .resize-handle { display: none; }
+  .inspector > .eyebrow, .inspector-title-row { padding-right: 46px; }
+  .drawer-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 25;
+    background: rgba(0, 0, 0, 0.32);
+  }
+  .playerbar { grid-template-columns: minmax(140px, 0.8fr) minmax(280px, 1.6fr) minmax(140px, 0.8fr); }
 }
 
+/* Compact (phones): one column, sidebar is a drawer, the rail becomes a bottom tab bar. */
 @media (max-width: 760px) {
   .workbench {
-    --sidebar-width: 0px !important;
-    grid-template-columns: 50px 0px minmax(0, 1fr) 0px;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto auto;
+    grid-template-areas: "main" "player" "rail";
   }
-  .sidebar { display: none; }
-  .playerbar { grid-template-columns: minmax(120px, 1fr) minmax(250px, 1.7fr); }
+  .rail {
+    flex-direction: row;
+    justify-content: space-around;
+    padding: 4px 6px calc(4px + env(safe-area-inset-bottom));
+    border-right: 0;
+    border-top: 1px solid var(--line);
+  }
+  .rail .brand { display: none; }
+  .rail nav { flex-direction: row; justify-content: space-around; gap: 0; }
+  .rail nav button, .rail-bottom { width: 44px; height: 44px; }
+  .sidebar,
+  .sidebar-hidden .sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: min(320px, 86vw);
+    z-index: 30;
+    opacity: 1;
+    padding: calc(14px + env(safe-area-inset-top)) 12px 14px;
+    pointer-events: auto;
+    border-right: 1px solid var(--line);
+    box-shadow: 18px 0 40px rgba(0, 0, 0, 0.22);
+    transform: translateX(-105%);
+    visibility: hidden;
+    transition: transform 180ms ease, visibility 0s linear 180ms;
+  }
+  .drawer-sidebar .sidebar {
+    transform: none;
+    visibility: visible;
+    transition: transform 180ms ease;
+  }
+  .sidebar .resize-handle { display: none; }
+  .inspector,
+  .inspector-hidden .inspector { bottom: 0; width: 100vw; }
+  .media-row { min-height: 48px; }
+
+  .tabs { height: 48px; padding: 0 4px; align-items: center; }
+  .tab { height: 38px; border-radius: 8px; }
+  .tab-add, .chrome-button { height: 40px; min-width: 40px; margin: 0; }
+
+  .content { padding: 16px 14px 24px; }
+  .hero { flex-direction: row; align-items: center; gap: 14px; min-height: 0; padding-bottom: 16px; }
+  .hero.video-hero { flex-direction: column; align-items: stretch; }
+  .artwork { width: 88px; height: 88px; font-size: 32px; border-radius: 12px; }
+  .video-stage { width: 100%; max-height: none; }
+  .hero-copy h2 { font-size: 21px; overflow-wrap: anywhere; }
+  .hero-copy p:not(.eyebrow) { margin: 0; }
+  .hero-actions { margin-top: 10px; flex-wrap: wrap; }
+  .primary, .secondary { min-height: 40px; padding: 8px 16px; }
+
+  .timeline-head { flex-direction: column; align-items: stretch; margin-top: 16px; gap: 10px; }
+  .timeline-actions {
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    overflow-x: auto;
+    scrollbar-width: none;
+    margin: 0 -14px;
+    padding: 0 14px;
+  }
+  .timeline-actions::-webkit-scrollbar { display: none; }
+  .timeline-actions button { flex: 0 0 auto; min-height: 36px; }
+  .subtitle-actions button, .subtitle-actions select { min-height: 36px; }
+  .segment { grid-template-columns: 42px minmax(0, 1fr); gap: 8px; padding: 12px 4px; }
+  .segment-copy strong { font-size: 15px; }
+  .segment-copy small { font-size: 13px; }
+
+  .playerbar {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "now transport" "scrub scrub";
+    gap: 4px 10px;
+    padding: 8px 12px 6px;
+  }
   .player-meta { display: none; }
-  .hero { align-items: flex-start; }
-  .artwork { width: 120px; height: 120px; }
-  .video-stage { width: min(300px, 48%); }
-  .content { padding: 20px; }
+  .now-playing { grid-area: now; }
+  .transport { display: contents; }
+  .transport-buttons { grid-area: transport; gap: 4px; }
+  .transport-buttons button { min-width: 36px; height: 36px; }
+  .transport-buttons .play { width: 40px; height: 40px; }
+  .scrubber { grid-area: scrub; }
+
+  .settings-tabs-compact {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    margin-bottom: 14px;
+  }
+  .settings-tabs-compact button {
+    flex: 0 0 auto;
+    min-height: 36px;
+    border: 0;
+    border-radius: 999px;
+    padding: 6px 14px;
+    background: var(--surface);
+    color: var(--muted);
+  }
+  .settings-tabs-compact button.active { background: var(--accent-soft); color: var(--text); }
+
+  /* 16px stops iOS from zooming into focused fields. */
+  input, select, textarea { font-size: 16px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

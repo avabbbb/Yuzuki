@@ -92,6 +92,18 @@ Playback does not stop when navigating elsewhere.
 - Focus playback: Main + Bottom Bar
 - Small window: hide Inspector first, then collapse Sidebar
 
+### Responsive tiers
+
+Breakpoints live in `app/src/styles/tokens.css` and `useMediaQuery` in `App.tsx`. Shell regions are placed by `grid-template-areas`, so a hidden column never swallows Main.
+
+| Width | Layout |
+| --- | --- |
+| > 1080px | Full shell; Sidebar and Inspector are resizable columns (desktop default, unchanged). |
+| <= 1080px | Inspector becomes a right overlay drawer (toggle, backdrop, Esc or close button). |
+| <= 760px | One column. Sidebar becomes a left drawer that closes after picking media; the Rail becomes a bottom tab bar; the Bottom Bar compacts to now-playing, transport and scrubber; Settings sections become a pill strip; touch targets >= 36px; inputs 16px. |
+
+Drawer state is session-only and never overwrites the persisted desktop Sidebar/Inspector visibility.
+
 ## Visual language
 
 Target: **Apple Music × Codex Workbench**.

@@ -66,6 +66,19 @@ import type {
 } from "./types";
 
 const UI_KEY = "tsubame-workbench-v2";
+
+// Layout tiers match the breakpoints in styles/tokens.css.
+function useMediaQuery(query: string) {
+  const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const list = window.matchMedia(query);
+    const update = () => setMatches(list.matches);
+    update();
+    list.addEventListener("change", update);
+    return () => list.removeEventListener("change", update);
+  }, [query]);
+  return matches;
+}
 const RAILS: RailSection[] = [
   "home",
   "library",
@@ -190,6 +203,30 @@ export default function App() {
   const [sentenceLoop, setSentenceLoop] = useState(false);
   const [loopA, setLoopA] = useState<number | null>(null);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("providers");
+  // Narrow: inspector becomes an overlay drawer. Compact: sidebar too, rail moves to the bottom.
+  const narrow = useMediaQuery("(max-width: 1080px)");
+  const compact = useMediaQuery("(max-width: 760px)");
+  const [drawer, setDrawer] = useState<"sidebar" | "inspector" | null>(null);
+  useEffect(() => {
+    if (!narrow) setDrawer(null);
+    else if (!compact) setDrawer((value) => (value === "sidebar" ? null : value));
+  }, [narrow, compact]);
+  useEffect(() => {
+    if (!drawer) return;
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setDrawer(null);
+    };
+    window.addEventListener("keydown", onEscape);
+    return () => window.removeEventListener("keydown", onEscape);
+  }, [drawer]);
+  const toggleSidebar = () =>
+    compact
+      ? setDrawer((value) => (value === "sidebar" ? null : "sidebar"))
+      : setSidebarVisible((value) => !value);
+  const toggleInspector = () =>
+    narrow
+      ? setDrawer((value) => (value === "inspector" ? null : "inspector"))
+      : setInspectorVisible((value) => !value);
   // First-run checklist progress, derived only from real app state.
   const getStartedProgress = useMemo<GetStartedProgress>(() => {
     const transcript = segments.length > 0;
@@ -1079,6 +1116,7 @@ export default function App() {
         "workbench",
         sidebarVisible ? "" : "sidebar-hidden",
         inspectorVisible && activeRail !== "settings" ? "" : "inspector-hidden",
+        drawer ? `drawer-${drawer}` : "",
       ]
         .filter(Boolean)
         .join(" ")}
@@ -1091,8 +1129,13 @@ export default function App() {
             <button
               key={item}
               className={activeRail === item ? "active" : ""}
-              onClick={() => setActiveRail(item)}
+              onClick={() => {
+                setActiveRail(item);
+                setDrawer(null);
+              }}
               title={item}
+              aria-label={item}
+              aria-current={activeRail === item ? "page" : undefined}
             >
               <span>{RAIL_ICONS[item]}</span>
             </button>
@@ -1147,7 +1190,10 @@ export default function App() {
                 <button
                   key={item.id}
                   className={`media-row ${current?.id === item.id ? "selected" : ""}`}
-                  onClick={() => void choose(item)}
+                  onClick={() => {
+                    setDrawer(null);
+                    void choose(item);
+                  }}
                 >
                   <span className="media-glyph">
                     {item.media_type === "video" ? "▤" : "♪"}
@@ -1209,7 +1255,9 @@ export default function App() {
           <button
             className="chrome-button"
             title="Toggle sidebar · Ctrl/Cmd+B"
-            onClick={() => setSidebarVisible((value) => !value)}
+            aria-label="Toggle sidebar"
+            aria-expanded={compact ? drawer === "sidebar" : sidebarVisible}
+            onClick={toggleSidebar}
           >
             ☰
           </button>
@@ -1241,7 +1289,9 @@ export default function App() {
           <button
             className="chrome-button"
             title="Toggle inspector · Ctrl/Cmd+Shift+B"
-            onClick={() => setInspectorVisible((value) => !value)}
+            aria-label="Toggle inspector"
+            aria-expanded={narrow ? drawer === "inspector" : inspectorVisible}
+            onClick={toggleInspector}
           >
             ◫
           </button>
@@ -1249,6 +1299,20 @@ export default function App() {
 
         {activeRail === "settings" ? (
           <div className="content settings-stack" style={{ overflowY: "auto", minHeight: 0 }}>
+            {compact && (
+              <nav className="settings-tabs-compact" aria-label="Settings sections">
+                {SETTINGS_TABS.map((tab) => (
+                  <button
+                    key={tab.id}
+                    className={settingsTab === tab.id ? "active" : ""}
+                    aria-current={settingsTab === tab.id ? "page" : undefined}
+                    onClick={() => setSettingsTab(tab.id)}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </nav>
+            )}
             {settingsTab === "providers" && <ProviderSettings />}
             {settingsTab === "voices" && <VoiceProfileSettings />}
             {settingsTab === "shortcuts" && (
@@ -1518,11 +1582,24 @@ export default function App() {
         )}
       </main>
 
+      {drawer && (
+        <div className="drawer-backdrop" aria-hidden="true" onClick={() => setDrawer(null)} />
+      )}
+
       <aside className="inspector">
         <div
           className="resize-handle resize-handle-left"
           onPointerDown={(event) => beginResize("inspector", event)}
         />
+        {narrow && (
+          <button
+            className="drawer-close"
+            aria-label="Close inspector"
+            onClick={() => setDrawer(null)}
+          >
+            ×
+          </button>
+        )}
         {selected ? (
           <SegmentInspector
             segment={selected}
