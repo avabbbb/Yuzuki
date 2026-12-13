@@ -127,6 +127,28 @@ Sign-in (Tauri commands dlsite_login_open / dlsite_login_finish, Discover rail):
 Owned downloads: download.enqueue with source_id dlsite and asset_ids containing dlsite-owned-archive first checks that the RJ code is among the account's purchases (else not_owned, nothing queued), then queues DLsite's official download page for that work (<RJ>.zip under dest_dir). The row stores only that URL. At fetch time the worker adds the keyring session to that single request; reqwest drops the Cookie when DLsite redirects to another host, and a login page instead of a file fails non-retryably as unauthorized. Omitted asset_ids still mean the public assets only. Multi-part archives of very large works are a follow-up.
 
 
+### Source browser windows (Sidebar → SOURCES)
+
+Every row in the sidebar's SOURCES list acts: 本地文件夹 imports a folder; DLsite, YouTube, Bilibili, 抖音 and TikTok open the site itself in an in-app window (Tauri command source_browse_open {site, url?}), one window and one webview data directory per site, so a sign-in there stays there. An initialization script adds a "＋ 添加到 YUZUKI" button to each page. The button never calls the app: it navigates to https://add.yuzuki.invalid/?u=<page>, which on_navigation cancels and turns into a source-browse-add event {site, url, rj} for the main window. Remote pages get no IPC capability at all. A paste-a-link field under the list does the same for a copied link.
+
+The main window then queues the page and the download lands in the Library on its own:
+- DLsite: the work's RJ code goes to download.enqueue with dlsite-owned-archive. If the only sign-in is inside the DLsite window, dlsite_browse_session takes that window's DLsite cookies through the same check and keyring path as dlsite_login_finish, then retries.
+- YouTube / Bilibili / Douyin / TikTok: web_video_enqueue {url, dest_dir, media: audio|video} queues a web_video.download job.
+
+The download folder is asked once (folder picker) and kept in localStorage yuzuki.dlsite.destDir.
+
+### Web video sources (sources/web_video.rs)
+
+The web_video.download job runs yt-dlp (Unlicense) as an external program, never linked. Default media is audio: the best audio-only stream as served (m4a when offered), so no ffmpeg is needed; video takes the best single file that already has sound. Output is "<title> [<id>].<ext>" in the chosen folder; progress lines drive job progress; each saved file goes through operations::import_paths. Cancel kills the process.
+
+yt-dlp is found from YUZUKI_YTDLP, then <data>/runtimes/yt-dlp/, then PATH. If none, the matching asset of yt-dlp's latest official GitHub release is fetched once, checked against that release's SHA2-256SUMS, staged and renamed into place (docs/09 runtime supply chain).
+
+Sign-in: when the site's browser window is open, its cookies for that site are written to a private Netscape cookie file for that one run (mode 0600, deleted when the job ends) and passed with --cookies. This is what Bilibili (HTTP 412 without cookies on many networks), Douyin and YouTube's "confirm you're not a bot" check need. Cookies are never stored in SQLite, job input beyond the temp path, or logs.
+
+Boundary: only what the signed-in user can already play in that browser; no DRM circumvention (yt-dlp does not decrypt DRM streams). Saving a video can be against a site's terms; the user decides what to save.
+
+Known limits: YouTube now wants a JavaScript runtime (deno) for some formats; without one yt-dlp warns and some formats may be missing. Datacenter IPs are often refused outright (tested 2026-12-13 from a CI sandbox: YouTube bot check, Bilibili 412); a home connection with a signed-in window is the expected setup.
+
 ## Name normalization
 
 Voice-actor identity must preserve the original Japanese display name and keep romanized names as aliases rather than replacing the canonical source name.

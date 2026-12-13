@@ -324,7 +324,7 @@ fn parse_lrc(content: &str) -> Result<Vec<SubtitleCue>, String> {
             marks.push((ms, text.to_string()));
         }
     }
-    marks.sort_by(|a, b| a.0.cmp(&b.0));
+    marks.sort_by_key(|a| a.0);
     let mut cues = Vec::new();
     for i in 0..marks.len() {
         let (start, text) = (marks[i].0, &marks[i].1);

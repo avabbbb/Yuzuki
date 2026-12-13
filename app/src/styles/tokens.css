@@ -64,10 +64,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   transition: grid-template-columns 140ms ease;
 }
 
-.rail, .sidebar, .inspector, .playerbar, .tabs {
-  backdrop-filter: blur(24px) saturate(1.25);
-  -webkit-backdrop-filter: blur(24px) saturate(1.25);
-}
+/* No backdrop-filter on the shell: nothing ever scrolls behind these panels,
+   so the blur only cost a full-height recomposite on every repaint. */
 
 .rail {
   grid-row: 1;
@@ -240,6 +238,52 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   background-repeat: no-repeat;
 }
 .library-tools select option { background: var(--panel); color: var(--text); }
+.source-row { cursor: pointer; color: var(--text); font-size: 12px; }
+.source-row:hover { background: var(--surface-hover); }
+.source-row small {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.source-link { display: flex; gap: 6px; padding: 6px 8px 0; }
+.source-link input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  font-size: 12px;
+}
+.source-link button {
+  height: 28px;
+  border: 0;
+  border-radius: 7px;
+  padding: 0 10px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 650;
+}
+.source-link button:disabled { opacity: 0.45; }
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 88px;
+  transform: translateX(-50%);
+  z-index: 60;
+  max-width: min(520px, calc(100vw - 32px));
+  padding: 10px 16px;
+  border-radius: 12px;
+  background: var(--text);
+  color: var(--bg);
+  font-size: 13px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
+}
+.toast-error { background: #b3261e; color: #fff; }
+@media (max-width: 760px) { .toast { bottom: calc(150px + env(safe-area-inset-bottom)); } }
 .source-row > span:first-child {
   width: 28px;
   flex: none;
@@ -407,6 +451,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 
 .segments { display: flex; flex-direction: column; }
 .segment {
+  /* Off-screen rows skip layout and paint (long works have 1,000+ rows). */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 58px;
   border: 0;
   border-top: 1px solid var(--line);
   background: transparent;

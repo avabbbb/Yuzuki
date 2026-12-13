@@ -28,7 +28,6 @@ const SETTINGS_TABS = [
 ] as const;
 type SettingsTab = (typeof SETTINGS_TABS)[number]["id"];
 import SegmentInspector from "./SegmentInspector";
-import { pushedLabel } from "./regenerate";
 import { register as registerGlobalShortcut, unregister as unregisterGlobalShortcut } from "@tauri-apps/plugin-global-shortcut";
 import {
   GLOBAL_ACTIONS,
@@ -57,6 +56,8 @@ import JobsView from "./JobsView";
 import LibraryBrowser from "./LibraryBrowser";
 import DownloadsView from "./DownloadsView";
 import DlsiteAccount from "./DlsiteAccount";
+import SourceList, { useSourceAdd } from "./SourceList";
+import SegmentList, { formatTime, segmentIndexAt } from "./SegmentList";
 import type {
   DubPlan,
   MediaItem,
@@ -143,16 +144,6 @@ function clamp(value: number, min: number, max: number) {
   return Math.max(min, Math.min(max, value));
 }
 
-function formatTime(value: number) {
-  const total = Math.max(0, Math.floor(value || 0));
-  const hours = Math.floor(total / 3600);
-  const minutes = Math.floor((total % 3600) / 60);
-  const seconds = total % 60;
-  if (hours) {
-    return `${hours}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
-  }
-  return `${minutes}:${String(seconds).padStart(2, "0")}`;
-}
 
 function isEditableTarget(target: EventTarget | null) {
   const element = target as HTMLElement | null;
@@ -251,9 +242,12 @@ export default function App() {
   const pendingResumeMsRef = useRef(0);
   const lastPersistAtRef = useRef(0);
 
+  // Keyed on the path: `current` gets a new object every playback save.
+  const currentPath = current?.path ?? null;
+  const currentId = current?.id ?? null;
   const sourceUrl = useMemo(
-    () => (current ? convertFileSrc(current.path) : ""),
-    [current],
+    () => (currentPath ? convertFileSrc(currentPath) : ""),
+    [currentPath],
   );
 
   const openTabs = useMemo(
@@ -278,14 +272,10 @@ export default function App() {
       // No dictionary imported yet: selection stays a plain selection.
     }
   };
-  const activeSegment = useMemo(() => {
-    const nowMs = currentTime * 1000;
-    return (
-      segments.find(
-        (segment) => nowMs >= segment.start_ms && nowMs < segment.end_ms,
-      ) ?? null
-    );
-  }, [currentTime, segments]);
+  const activeSegment = useMemo(
+    () => segments[segmentIndexAt(segments, currentTime * 1000)] ?? null,
+    [currentTime, segments],
+  );
 
   const listenInitial = useMemo(readListenPrefs, []);
   const [autoPause, setAutoPause] = useState(listenInitial.autoPause ?? false);
@@ -381,36 +371,45 @@ export default function App() {
       : "0px",
   } as CSSProperties;
 
-  const persistPlayback = useCallback(
-    async (force = false) => {
-      const media = mediaRef.current;
-      if (!current || !media) return;
+  // Latest values for persistPlayback, so the callback keeps one identity.
+  // (It used to depend on `current` and also update `current`, so the unmount
+  // effect below re-ran itself until React aborted: a save_playback_state IPC
+  // storm on every track change.)
+  const playbackStateRef = useRef({ current, playbackRate, volume });
+  playbackStateRef.current = { current, playbackRate, volume };
 
-      const now = Date.now();
-      if (!force && now - lastPersistAtRef.current < 1800) return;
-      lastPersistAtRef.current = now;
+  const persistPlayback = useCallback(async (force = false) => {
+    const media = mediaRef.current;
+    const { current, playbackRate, volume } = playbackStateRef.current;
+    if (!current || !media) return;
 
-      const positionMs = Math.round(media.currentTime * 1000);
-      setCurrent((previous) =>
-        previous && previous.id === current.id
-          ? {
-              ...previous,
-              playback_position: positionMs,
-              speed: playbackRate,
-              volume,
-            }
-          : previous,
-      );
+    const now = Date.now();
+    if (!force && now - lastPersistAtRef.current < 1800) return;
+    lastPersistAtRef.current = now;
 
-      await invoke("save_playback_state", {
-        id: current.id,
-        positionMs,
-        speed: playbackRate,
-        volume,
-      }).catch(() => undefined);
-    },
-    [current, playbackRate, volume],
-  );
+    const positionMs = Math.round(media.currentTime * 1000);
+    setCurrent((previous) =>
+      previous &&
+      previous.id === current.id &&
+      (previous.playback_position !== positionMs ||
+        previous.speed !== playbackRate ||
+        previous.volume !== volume)
+        ? {
+            ...previous,
+            playback_position: positionMs,
+            speed: playbackRate,
+            volume,
+          }
+        : previous,
+    );
+
+    await invoke("save_playback_state", {
+      id: current.id,
+      positionMs,
+      speed: playbackRate,
+      volume,
+    }).catch(() => undefined);
+  }, []);
 
   const refreshLibrary = useCallback(async () => {
     const mediaItems = await invoke<MediaItem[]>("list_media");
@@ -493,10 +492,14 @@ export default function App() {
     }
   }, [choose, refreshLibrary]);
 
-  const [sourceList, setSourceList] = useState<{ id: string; label: string }[]>([]);
+  const [toast, setToast] = useState<{ message: string; error: boolean } | null>(null);
+  const notify = useCallback((message: string, error = false) => setToast({ message, error }), []);
   useEffect(() => {
-    invoke<{ id: string; label: string }[]>("list_sources").then(setSourceList, () => setSourceList([]));
-  }, []);
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), toast.error ? 7000 : 4000);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+  useSourceAdd(notify);
 
   const importFolder = useCallback(async () => {
     const picked = await open({ directory: true, multiple: false });
@@ -615,10 +618,10 @@ export default function App() {
 
   const togglePlayback = useCallback(async () => {
     const media = mediaRef.current;
-    if (!media || !current) return;
+    if (!media || currentId === null) return;
     if (media.paused) await media.play();
     else media.pause();
-  }, [current]);
+  }, [currentId]);
 
   const stepSegment = useCallback(
     (direction: -1 | 1) => {
@@ -836,15 +839,17 @@ export default function App() {
     document.documentElement.dataset.theme = resolvedTheme;
   }, [resolvedTheme]);
 
+  // Keyed on the id: re-planning on every playback save (a new `current`
+  // object every ~2 s) re-ran plan_dub in the backend while playing.
   const refreshDubPlan = useCallback(() => {
-    if (!current || activeRail !== "studio") {
+    if (currentId === null || activeRail !== "studio") {
       setDubPlan(null);
       return;
     }
-    invoke<DubPlan>("plan_dub", { mediaId: current.id })
+    invoke<DubPlan>("plan_dub", { mediaId: currentId })
       .then(setDubPlan)
       .catch(() => setDubPlan(null));
-  }, [activeRail, current]);
+  }, [activeRail, currentId]);
 
   // The dub plan is derived from Segments + TTS assets; recompute on change.
   useEffect(() => {
@@ -1216,16 +1221,7 @@ export default function App() {
             </div>
             <div className="source-group">
               <p className="section-label">SOURCES</p>
-              {sourceList.map((source) => (
-                <div key={source.id} className="source-row">
-                  <span>◉</span>
-                  <span>{source.label}</span>
-                </div>
-              ))}
-              <button className="source-row" onClick={() => void importFolder()}>
-                <span>⌁</span>
-                <span>Import folder…</span>
-              </button>
+              <SourceList onImportFolder={() => void importFolder()} notify={notify} />
             </div>
           </>
         ) : (
@@ -1486,61 +1482,15 @@ export default function App() {
                     <DictResults result={dictPopup.result} />
                   </div>
                 )}
-                <div className="segments" title="Select a word to look it up" onMouseUp={(event) => void lookupSelection(event)}>
-                  {segments.map((segment) => (
-                    <button
-                      key={segment.id}
-                      className={[
-                        "segment",
-                        selected?.id === segment.id ? "active" : "",
-                        activeSegment?.id === segment.id ? "playing" : "",
-                      ]
-                        .filter(Boolean)
-                        .join(" ")}
-                      onClick={() => chooseSegment(segment)}
-                    >
-                      <span className="time">{formatTime(segment.start_ms / 1000)}</span>
-                      <span className="segment-copy">
-                        <strong>{segment.source_text || "Untitled segment"}</strong>
-                        <small>
-                          {!segment.translated_text
-                            ? "No translation yet"
-                            : translationHidden
-                              ? "Hold H to show translation"
-                              : segment.translated_text}
-                        </small>
-                        {segment.dub_pushed_ms > 0 && (
-                          <span
-                            className="state-badge pushed-badge"
-                            title={`Dub ${pushedLabel(segment.dub_pushed_ms)} after regenerating an earlier sentence. Preview it or press OK in the Inspector to clear.`}
-                          >
-                            Pushed +{(segment.dub_pushed_ms / 1000).toFixed(1)}s
-                          </span>
-                        )}
-                        {dubPlacements.get(segment.id)?.flags.includes("drift_exceeded") && (
-                          <span
-                            className="state-badge drift-badge"
-                            title="Dub starts too late after this sentence. Shorten the translation or skip this sentence's dub."
-                          >
-                            Dub drift +
-                            {(
-                              (dubPlacements.get(segment.id)?.drift_ms ?? 0) / 1000
-                            ).toFixed(1)}
-                            s
-                          </span>
-                        )}
-                      </span>
-                    </button>
-                  ))}
-                  {!segments.length && (
-                    <div className="empty-state">
-                      <strong>No sentence timeline yet</strong>
-                      <span>
-                        ASR providers and subtitle import will populate canonical Segments.
-                      </span>
-                    </div>
-                  )}
-                </div>
+                <SegmentList
+                  segments={segments}
+                  selectedId={selected?.id ?? null}
+                  playingId={activeSegment?.id ?? null}
+                  translationHidden={translationHidden}
+                  placements={dubPlacements}
+                  onChoose={chooseSegment}
+                  onMouseUp={(event) => void lookupSelection(event)}
+                />
               </>
             )}
           </section>
@@ -1581,6 +1531,12 @@ export default function App() {
           </section>
         )}
       </main>
+
+      {toast && (
+        <div className={"toast" + (toast.error ? " toast-error" : "")} role={toast.error ? "alert" : "status"}>
+          {toast.message}
+        </div>
+      )}
 
       {drawer && (
         <div className="drawer-backdrop" aria-hidden="true" onClick={() => setDrawer(null)} />

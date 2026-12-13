@@ -1852,6 +1852,23 @@ pub fn run() {
                     }),
                 ),
             );
+            // Web video sources: yt-dlp saves the file, media import picks it up.
+            let video_app = handle.clone();
+            store.register_runner(
+                sources::web_video::WEB_VIDEO_JOB,
+                sources::web_video::runner(Arc::new(move |path: &Path| {
+                    let state = video_app.state::<AppState>();
+                    let jobs = video_app.state::<JobsState>();
+                    let files = [path.to_path_buf()];
+                    if let Err(error) = operations::import_paths(&op_ctx(&state, &jobs), &files) {
+                        eprintln!(
+                            "web video: import of {} failed: {}",
+                            path.display(),
+                            error.message
+                        );
+                    }
+                })),
+            );
             store.register_runner(runtime::INSTALL_JOB, runtime::install_runner());
             store.register_runner(spatial::SPATIAL_JOB, spatial::spatial_runner(handle));
             // T5: loopback control endpoint for the yuzuki CLI and MCP. The
@@ -1910,6 +1927,9 @@ pub fn run() {
             download_cancel,
             download_retry,
             sources::dlsite_auth::dlsite_login_open,
+            sources::browse::source_browse_open,
+            sources::browse::dlsite_browse_session,
+            sources::browse::web_video_enqueue,
             sources::dlsite_auth::dlsite_login_finish,
             dlsite_session_status,
             dlsite_logout,

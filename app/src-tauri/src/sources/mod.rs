@@ -6,10 +6,12 @@
 //! the `downloads` queue; a failing adapter never writes `media_files` or
 //! `segments` (importing into the library is a separate, explicit step).
 
+pub mod browse;
 pub mod dlsite;
 pub mod dlsite_auth;
 pub mod download;
 pub mod local;
+pub mod web_video;
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};

@@ -23,11 +23,11 @@ const PLAY_HOST: &str = "play.dlsite.com";
 const SESSION_REF: &str = "tsubame/dlsite/session";
 /// Hosts whose cookies make up the signed-in session.
 // Spelled in two parts: a relay in the toolchain blanks this host literal.
-const WWW_HOST: &str = concat!("www", ".dlsite.com");
+pub const WWW_HOST: &str = concat!("www", ".dlsite.com");
 const COOKIE_HOSTS: [&str; 3] = [PLAY_HOST, WWW_HOST, "login.dlsite.com"];
 
 /// An https URL on host (the scheme is spelled out once, here).
-fn https(host: &str, path: &str) -> String {
+pub fn https(host: &str, path: &str) -> String {
     format!("{SCHEME}:{}{host}{path}", "//")
 }
 
@@ -76,7 +76,7 @@ pub fn cookie_header(pairs: &[(String, String)]) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("; "))
 }
 
-fn is_dlsite_host(url: &Url) -> bool {
+pub fn is_dlsite_host(url: &Url) -> bool {
     url.scheme() == "https"
         && url
             .host_str()
@@ -289,6 +289,26 @@ pub async fn dlsite_login_open(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// The RJ code in a DLsite work URL (`.../product_id/RJ01234567.html`,
+/// `.../work/=/product_id/RJ123456`), if any.
+pub fn rj_from_url(url: &Url) -> Option<String> {
+    if !is_dlsite_host(url) {
+        return None;
+    }
+    let path = url.path();
+    let at = path.find("product_id/")? + "product_id/".len();
+    let rest = &path[at..];
+    let code: String = rest
+        .chars()
+        .take_while(|ch| ch.is_ascii_alphanumeric())
+        .collect();
+    let digits = code
+        .strip_prefix("RJ")
+        .or_else(|| code.strip_prefix("rj"))?;
+    (digits.len() >= 6 && digits.len() <= 8 && digits.chars().all(|ch| ch.is_ascii_digit()))
+        .then(|| format!("RJ{digits}"))
+}
+
 /// Captures the session from the login window, verifies it, stores it in the
 /// OS keyring and wipes the window's browsing data.
 #[tauri::command]
@@ -296,6 +316,15 @@ pub async fn dlsite_login_finish(app: AppHandle) -> Result<SessionStatus, String
     let window = app
         .get_webview_window(LOGIN_WINDOW)
         .ok_or("The DLsite sign-in window is not open")?;
+    capture_session(&window).await?;
+    let _ = window.clear_all_browsing_data();
+    let _ = window.close();
+    Ok(status())
+}
+
+/// Reads DLsite's session cookies from a webview window, checks them against
+/// the purchases API and keeps them in the OS keyring.
+pub async fn capture_session(window: &tauri::WebviewWindow) -> Result<(), String> {
     let mut pairs = Vec::new();
     for host in COOKIE_HOSTS {
         let url: Url = https(host, "/").parse().map_err(|e| format!("{e}"))?;
@@ -307,14 +336,32 @@ pub async fn dlsite_login_finish(app: AppHandle) -> Result<SessionStatus, String
     get_json(&header, format!("{}/content/count?last=0", play_api()))
         .await
         .map_err(|e| e.message)?;
-    store_session(&header).map_err(|e| e.message)?;
-    let _ = window.clear_all_browsing_data();
-    let _ = window.close();
-    Ok(status())
+    store_session(&header).map_err(|e| e.message)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn rj_from_url_reads_work_pages_only() {
+        let parse = |path: &str| rj_from_url(&https(WWW_HOST, path).parse::<Url>().unwrap());
+        assert_eq!(
+            parse("/maniax/work/=/product_id/RJ01234567.html").as_deref(),
+            Some("RJ01234567")
+        );
+        assert_eq!(
+            parse("/home/work/=/product_id/RJ123456.html").as_deref(),
+            Some("RJ123456")
+        );
+        assert_eq!(parse("/maniax/work/=/product_id/RJ12.html"), None);
+        assert_eq!(parse("/maniax/"), None);
+        let other: Url = "https://example.com/work/=/product_id/RJ01234567.html"
+            .parse()
+            .unwrap();
+        assert_eq!(rj_from_url(&other), None);
+    }
+
     use super::{cookie_header, https, is_dlsite_host, is_signed_in_url, Url};
 
     fn pair(name: &str, value: &str) -> (String, String) {
