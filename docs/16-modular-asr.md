@@ -113,6 +113,8 @@ Same 120 s Japanese ASMR clip, RTX 3050 Ti Laptop (4 GB), faster-whisper 1.2.1, 
 | `anime-whisper` (`quantumcookie/anime-whisper-ct2`) | 16 s | 4 | ~30 s blocks, end timestamps only a few hundred ms after start, repeated hallucination. Not offered in the model list. |
 | `Fun-ASR-MLT-Nano-2512` | — | — | Not tested: no timestamp output yet (model card roadmap item unchecked), needs PyTorch + `funasr>=1.4.1` + `trust_remote_code`, 1.97 GB checkpoint. Blocked for subtitles. |
 
+Worker fixes (2026-12, CPU aarch64 check on two ~14 s Japanese clips): `kotoba-whisper-v2.0` and `anime-whisper` keep large-v3's `alignment_heads` but have 2 decoder layers, so `word_timestamps=True` segfaults CTranslate2; the worker turns word timestamps off for them (confidence falls back to `avg_logprob`). anime-whisper emits no timestamp tokens, so the worker transcribes it one Silero VAD chunk at a time and gives each line its chunk span. Neither model is in the catalog yet.
+
 The worker reads the app-decoded 16 kHz mono WAV with `wave` + numpy instead of PyAV: PyAV 19 breaks faster-whisper 1.2.1 (`metadata_errors` argument).
 
 Runtime packs: the spike (embeddable CPython 3.12.0 running the worker from the hash-locked set, ~2.4 GB installed, dominated by cuDNN and cuBLAS) became two packs: `runtime.faster-whisper` (CPU BASE, 97,115,945-byte archive) and the optional `runtime.faster-whisper.cuda` (NVIDIA GPU libraries, 1,372,642,304-byte archive). Sizes, hashes, device selection and publication status: [Runtime bootstrap](06-runtime-bootstrap.md).

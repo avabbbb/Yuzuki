@@ -226,11 +226,14 @@ pub fn run(client: &ControlClient, opts: &RunOptions) -> Result<Value, ClientErr
     if has(&opts.steps, "asr") {
         let existing = segments(client, media_id)?.len();
         if existing > 0 && !opts.force_asr {
-            steps.push(json!({
-                "step": "asr",
-                "status": "skipped",
-                "reason": format!("{existing} segments already present (sidecar subtitles or an earlier run); --force-asr redoes it"),
-            }));
+            let reason = format!("{existing} segments already present (sidecar subtitles or an earlier run); --force-asr redoes it");
+            progress.say(format!("[asr] skipped: {reason}"));
+            // Asking for a provider or model and silently getting an older
+            // transcript reads as "the new model gave the same result".
+            if opts.asr_provider.is_some() || opts.asr_model.is_some() {
+                warnings.push(json!({ "step": "asr", "message": format!("--asr-provider/--asr-model not used: {reason}") }));
+            }
+            steps.push(json!({ "step": "asr", "status": "skipped", "reason": reason }));
         } else {
             let provider = opts.asr_provider.as_deref().ok_or_else(|| {
                 missing_provider(client, "the asr step needs --asr-provider <id>")
