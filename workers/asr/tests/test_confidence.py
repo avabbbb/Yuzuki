@@ -21,6 +21,21 @@ def load_function(name):
 segment_confidence = load_function('segment_confidence')
 
 
+class WordTimestampsTest(unittest.TestCase):
+    def test_distilled_models_skip_word_timestamps(self):
+        tree = ast.parse(WORKER.read_text(encoding='utf-8'))
+        ns = {}
+        for n in tree.body:
+            if isinstance(n, ast.Assign) and n.targets[0].id == 'NO_WORD_TIMESTAMP_MODELS':
+                exec(compile(ast.Module(body=[n], type_ignores=[]), str(WORKER), 'exec'), ns)
+            if isinstance(n, ast.FunctionDef) and n.name == 'word_timestamps_ok':
+                exec(compile(ast.Module(body=[n], type_ignores=[]), str(WORKER), 'exec'), ns)
+        ok = ns['word_timestamps_ok']
+        self.assertFalse(ok('kotoba-whisper-v2.0', 'kotoba-tech/kotoba-whisper-v2.0-faster'))
+        self.assertFalse(ok('anime-whisper', 'quantumcookie/anime-whisper-ct2'))
+        self.assertTrue(ok('large-v3-turbo', 'large-v3-turbo'))
+
+
 class SegmentConfidenceTest(unittest.TestCase):
     def test_segments_sharing_a_window_get_distinct_confidence(self):
         # Same avg_logprob (one decoded window), different word probabilities.

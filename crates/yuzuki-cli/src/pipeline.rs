@@ -29,6 +29,39 @@ pub struct RunOptions {
     pub quiet: bool,
 }
 
+/// Translation targets the Desktop accepts, with the spellings agents type.
+const TARGETS: &[(&str, &str)] = &[
+    ("en", "en"),
+    ("zh-hans", "zh-Hans"),
+    ("zh-hant", "zh-Hant"),
+    ("zh", "zh-Hans"),
+    ("zh-cn", "zh-Hans"),
+    ("zh_cn", "zh-Hans"),
+    ("zh-sg", "zh-Hans"),
+    ("chinese", "zh-Hans"),
+    ("zh-tw", "zh-Hant"),
+    ("zh_tw", "zh-Hant"),
+    ("zh-hk", "zh-Hant"),
+    ("en-us", "en"),
+    ("en-gb", "en"),
+    ("english", "en"),
+];
+
+/// Checked before anything runs, so a typo never costs a transcription.
+pub fn normalize_target(value: &str) -> Result<&'static str, ClientError> {
+    let key = value.trim().to_ascii_lowercase();
+    TARGETS
+        .iter()
+        .find(|(alias, _)| *alias == key)
+        .map(|(_, tag)| *tag)
+        .ok_or_else(|| {
+            ClientError::new(
+                "invalid_input",
+                format!("unsupported --to {value:?}; use en, zh-Hans (zh) or zh-Hant (zh-TW)"),
+            )
+        })
+}
+
 fn has(steps: &[String], step: &str) -> bool {
     steps.iter().any(|s| s == step)
 }
@@ -53,8 +86,11 @@ pub fn validate(opts: &RunOptions) -> Result<(), ClientError> {
     }
     if has(&opts.steps, "translate") {
         let mut missing = Vec::new();
-        if opts.to.is_none() {
-            missing.push("--to <language>");
+        match &opts.to {
+            None => missing.push("--to <language>"),
+            Some(to) => {
+                normalize_target(to)?;
+            }
         }
         if opts.translate_provider.is_none() {
             missing.push("--translate-provider <id>");
@@ -97,6 +133,16 @@ impl Progress {
 
 pub fn run(client: &ControlClient, opts: &RunOptions) -> Result<Value, ClientError> {
     validate(opts)?;
+    let target = opts.to.as_deref().map(normalize_target).transpose()?;
+    let voice = if has(&opts.steps, "tts") {
+        Some(resolve_voice(
+            client,
+            opts.voice_profile_id.as_deref(),
+            target,
+        )?)
+    } else {
+        None
+    };
     let started = Instant::now();
     let deadline = started + opts.timeout;
     let mut progress = Progress {
@@ -104,6 +150,7 @@ pub fn run(client: &ControlClient, opts: &RunOptions) -> Result<Value, ClientErr
         last: String::new(),
     };
     let mut steps = Vec::new();
+    let mut warnings: Vec<Value> = Vec::new();
 
     // 1. Into the library.
     let media = if is_url(&opts.input) {
@@ -216,18 +263,91 @@ pub fn run(client: &ControlClient, opts: &RunOptions) -> Result<Value, ClientErr
                 ("media_id", Some(json!(media_id))),
                 ("provider_id", Some(json!(opts.translate_provider))),
                 ("model_id", Some(json!(opts.translate_model))),
-                ("target_language", Some(json!(opts.to))),
+                ("target_language", Some(json!(target))),
                 ("source_language", opts.language.as_ref().map(|v| json!(v))),
             ]),
         )?;
-        steps.push(finish(
+        let mut step = finish(
             client,
             &job,
             "translate",
             deadline,
             opts.poll,
             &mut progress,
-        )?);
+        )?;
+        // Small local models sometimes drop a line from a batch; ask once more
+        // for just those lines, then report what is still missing.
+        let missing: Vec<Value> = segments(client, media_id)?
+            .into_iter()
+            .filter(|s| {
+                !s["source_text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .trim()
+                    .is_empty()
+                    && s["translated_text"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .trim()
+                        .is_empty()
+            })
+            .map(|s| s["id"].clone())
+            .collect();
+        if !missing.is_empty() {
+            progress.say(format!(
+                "[translate] {} line(s) came back empty; retrying them one more time",
+                missing.len()
+            ));
+            let retry = client.call(
+                "translate.run",
+                object(&[
+                    ("media_id", Some(json!(media_id))),
+                    ("segment_ids", Some(json!(missing))),
+                    ("provider_id", Some(json!(opts.translate_provider))),
+                    ("model_id", Some(json!(opts.translate_model))),
+                    ("target_language", Some(json!(target))),
+                    ("source_language", opts.language.as_ref().map(|v| json!(v))),
+                ]),
+            )?;
+            let retried = finish(
+                client,
+                &retry,
+                "translate",
+                deadline,
+                opts.poll,
+                &mut progress,
+            )?;
+            step["retry_job_id"] = retried["job_id"].clone();
+            let still: Vec<Value> = segments(client, media_id)?
+                .into_iter()
+                .filter(|s| {
+                    !s["source_text"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .trim()
+                        .is_empty()
+                        && s["translated_text"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .trim()
+                            .is_empty()
+                })
+                .map(|s| s["id"].clone())
+                .collect();
+            if !still.is_empty() {
+                progress.say(format!(
+                    "[translate] warning: {} line(s) still have no translation and will keep the original audio: {}",
+                    still.len(),
+                    json!(still)
+                ));
+                warnings.push(json!({
+                    "step": "translate",
+                    "untranslated_segment_ids": still,
+                    "hint": "try a stronger translation model, or edit the lines with yuzuki segment update",
+                }));
+            }
+        }
+        steps.push(step);
     }
 
     // 4. One TTS job per translated segment; the Desktop's queue paces them.
@@ -243,10 +363,7 @@ pub fn run(client: &ControlClient, opts: &RunOptions) -> Result<Value, ClientErr
                 object(&[
                     ("segment_id", Some(segment["id"].clone())),
                     ("expected_revision", Some(segment["revision"].clone())),
-                    (
-                        "voice_profile_id",
-                        opts.voice_profile_id.as_ref().map(|v| json!(v)),
-                    ),
+                    ("voice_profile_id", voice.as_ref().map(|v| json!(v))),
                 ]),
             )?;
             ids.push(text(&job, "id")?);
@@ -275,7 +392,7 @@ pub fn run(client: &ControlClient, opts: &RunOptions) -> Result<Value, ClientErr
         let target = match &opts.output {
             Some(path) => std::path::absolute(path)
                 .map_err(|e| ClientError::new("invalid_input", format!("--output: {e}")))?,
-            None => default_output(&media_path, opts.to.as_deref()),
+            None => default_output(&media_path, target),
         };
         let job = client.call(
             "mix.export",
@@ -297,6 +414,8 @@ pub fn run(client: &ControlClient, opts: &RunOptions) -> Result<Value, ClientErr
         "media_path": media_path,
         "output": output,
         "steps": steps,
+        "voice_profile_id": voice,
+        "warnings": warnings,
         "elapsed_ms": started.elapsed().as_millis() as u64,
     }))
 }
@@ -334,8 +453,100 @@ fn finish(
     )?
     .remove(0);
     Ok(
-        json!({ "step": step, "job_id": id, "status": done["status"], "output": done["output_json"] }),
+        json!({ "step": step, "job_id": id, "status": done["status"], "output": summarize(&done["output_json"]) }),
     )
+}
+
+/// A job's output without its per-segment rows: an agent reads this whole
+/// result, and the lines are one `yuzuki segment list` away.
+fn summarize(output: &Value) -> Value {
+    let mut output = output.clone();
+    strip_rows(&mut output);
+    if let Some(result) = output.get_mut("result") {
+        strip_rows(result);
+    }
+    output
+}
+
+fn strip_rows(value: &mut Value) {
+    if let Some(map) = value.as_object_mut() {
+        for key in ["segments", "items"] {
+            if let Some(count) = map.get(key).and_then(Value::as_array).map(Vec::len) {
+                map.remove(key);
+                map.insert(format!("{key}_count"), json!(count));
+            }
+        }
+    }
+}
+
+/// The voice for every line: --voice-profile-id when given (checked to
+/// exist), else the only profile for the target language, else the only
+/// profile. Resolved before any work starts.
+fn resolve_voice(
+    client: &ControlClient,
+    given: Option<&str>,
+    target: Option<&str>,
+) -> Result<String, ClientError> {
+    let profiles = client
+        .call("voice.list", json!({}))?
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let describe = |list: &[&Value]| {
+        list.iter()
+            .map(|p| {
+                format!(
+                    "{} ({}, {} {}, {})",
+                    p["id"].as_str().unwrap_or("?"),
+                    p["name"].as_str().unwrap_or("?"),
+                    p["provider_id"].as_str().unwrap_or("?"),
+                    p["preset_voice"].as_str().unwrap_or(""),
+                    p["language"].as_str().unwrap_or("any language"),
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    if let Some(id) = given {
+        if profiles.iter().any(|p| p["id"].as_str() == Some(id)) {
+            return Ok(id.to_string());
+        }
+        return Err(ClientError::new(
+            "not_found",
+            format!(
+                "voice profile {id} not found; voice profiles: {}",
+                describe(&profiles.iter().collect::<Vec<_>>())
+            ),
+        ));
+    }
+    if profiles.is_empty() {
+        return Err(ClientError::new(
+            "invalid_input",
+            "the tts step needs a voice profile and none exists; ask the user to add one in the Desktop (Voices), or run with --steps asr,translate for subtitles only",
+        ));
+    }
+    let for_target: Vec<&Value> = profiles
+        .iter()
+        .filter(|p| match (target, p["language"].as_str()) {
+            (Some(target), Some(language)) => language.eq_ignore_ascii_case(target),
+            _ => false,
+        })
+        .collect();
+    let candidates: Vec<&Value> = if for_target.is_empty() {
+        profiles.iter().collect()
+    } else {
+        for_target
+    };
+    if let [only] = candidates.as_slice() {
+        return Ok(only["id"].as_str().unwrap_or_default().to_string());
+    }
+    Err(ClientError::new(
+        "invalid_input",
+        format!(
+            "several voice profiles fit; pass --voice-profile-id <id> (ask the user which): {}",
+            describe(&candidates)
+        ),
+    ))
 }
 
 fn segments(client: &ControlClient, media_id: i64) -> Result<Vec<Value>, ClientError> {
@@ -531,6 +742,31 @@ mod tests {
             poll: Duration::from_millis(10),
             quiet: true,
         }
+    }
+
+    #[test]
+    fn step_output_drops_segment_rows() {
+        let out = summarize(&json!({ "segments": [{}, {}], "notes": ["n"] }));
+        assert_eq!(out, json!({ "segments_count": 2, "notes": ["n"] }));
+        let asr = summarize(&json!({ "result": { "segments": [{}], "model_id": "small" } }));
+        assert_eq!(
+            asr,
+            json!({ "result": { "segments_count": 1, "model_id": "small" } })
+        );
+    }
+
+    #[test]
+    fn target_aliases_resolve_before_any_work() {
+        assert_eq!(normalize_target("zh").unwrap(), "zh-Hans");
+        assert_eq!(normalize_target("ZH-TW").unwrap(), "zh-Hant");
+        assert_eq!(normalize_target("zh-Hans").unwrap(), "zh-Hans");
+        assert_eq!(normalize_target("en-US").unwrap(), "en");
+        assert_eq!(normalize_target("fr").unwrap_err().code, "invalid_input");
+        let mut o = opts(&["translate"]);
+        o.to = Some("klingon".into());
+        o.translate_provider = Some("p".into());
+        o.translate_model = Some("m".into());
+        assert!(validate(&o).unwrap_err().message.contains("--to"));
     }
 
     #[test]

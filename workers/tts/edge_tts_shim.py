@@ -44,7 +44,8 @@ def rate_from_speed(speed) -> str:
 
 
 async def synth_mp3(text: str, voice: str, rate: str, pitch: str, volume: str) -> bytes:
-    communicate = edge_tts.Communicate(text, voice, rate=rate, pitch=pitch, volume=volume, proxy=PROXY)
+    # The proxy comes from the environment through edge-tts's trust_env session.
+    communicate = edge_tts.Communicate(text, voice, rate=rate, pitch=pitch, volume=volume)
     chunks = []
     async for chunk in communicate.stream():
         if chunk["type"] == "audio":

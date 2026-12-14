@@ -82,7 +82,7 @@ class EdgeTtsWorkerTest(unittest.TestCase):
             self.assertEqual(f.read(), b"ID3abcdef")
         text, voice, kwargs = FakeCommunicate.calls[0]
         self.assertEqual((text, voice), ("让你在这么冷的天里等我。", "zh-CN-XiaoyiNeural"))
-        self.assertEqual(kwargs, {"rate": "+10%", "pitch": "+0Hz", "volume": "+0%", "proxy": "proxy-under-test"})
+        self.assertEqual(kwargs, {"rate": "+10%", "pitch": "+0Hz", "volume": "+0%"})
 
     def test_text_is_redacted_before_leaving(self):
         with mock.patch.object(worker.edge_tts, "Communicate", FakeCommunicate):

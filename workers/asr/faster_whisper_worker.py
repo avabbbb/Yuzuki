@@ -43,6 +43,27 @@ MODEL_ALIASES = {
 # phrases are tamed with no_repeat_ngram_size 5-10 (model card guidance).
 NO_PROMPT_MODELS = {'anime-whisper', 'quantumcookie/anime-whisper-ct2'}
 
+# Distilled to 2 decoder layers, but their config.json still carries
+# large-v3's alignment_heads (layers 7..25). word_timestamps=True indexes those
+# missing layers and CTranslate2 segfaults, killing the worker with no error.
+NO_WORD_TIMESTAMP_MODELS = {
+    'anime-whisper',
+    'quantumcookie/anime-whisper-ct2',
+    'kotoba-whisper-v2.0',
+    'kotoba-tech/kotoba-whisper-v2.0-faster',
+}
+
+
+# anime-whisper was trained without timestamp tokens: faster-whisper then
+# reports one segment per window ending at 0.02 s, useless for dubbing. Those
+# models are transcribed one Silero VAD chunk at a time and each line takes its
+# chunk's span instead.
+NO_TIMESTAMP_MODELS = {'anime-whisper', 'quantumcookie/anime-whisper-ct2'}
+
+
+def word_timestamps_ok(requested_model, model_ref):
+    return not ({requested_model, model_ref} & NO_WORD_TIMESTAMP_MODELS)
+
 
 def fail(message):
     print(message, file=sys.stderr)
@@ -215,15 +236,26 @@ def main():
         no_repeat = 5
         condition = False
 
+    word_timestamps = word_timestamps_ok(requested_model, model_ref)
+    if not word_timestamps:
+        notes.append('word timestamps off: model alignment heads do not match its decoder')
+
+    audio = load_audio(request['media_path'])
+    if {requested_model, model_ref} & NO_TIMESTAMP_MODELS:
+        notes.append('timestamps from VAD chunks: model emits no timestamp tokens')
+        rows, info = transcribe_by_chunks(model, audio, language, no_repeat)
+        emit(requested_model, info, rows, notes)
+        return
+
     # vad_filter runs Silero VAD on onnxruntime (CPU), shipped in the BASE pack.
     segments, info = model.transcribe(
-        load_audio(request['media_path']),
+        audio,
         language=language,
         initial_prompt=prompt,
         vad_filter=True,
         no_repeat_ngram_size=no_repeat,
         condition_on_previous_text=condition,
-        word_timestamps=True,
+        word_timestamps=word_timestamps,
     )
 
     rows = []
@@ -241,6 +273,45 @@ def main():
             }
         )
 
+    emit(requested_model, info, rows, notes)
+
+
+def transcribe_by_chunks(model, audio, language, no_repeat):
+    import numpy as np
+    from faster_whisper import decode_audio
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+    if not isinstance(audio, np.ndarray):
+        audio = decode_audio(audio, sampling_rate=16000)
+    options = VadOptions(min_silence_duration_ms=500, max_speech_duration_s=25, speech_pad_ms=200)
+    rows, info = [], None
+    for chunk in get_speech_timestamps(audio, options):
+        segments, info = model.transcribe(
+            audio[chunk['start']:chunk['end']],
+            language=language,
+            vad_filter=False,
+            without_timestamps=True,
+            no_repeat_ngram_size=no_repeat,
+            condition_on_previous_text=False,
+        )
+        segments = list(segments)
+        text = ''.join((s.text or '') for s in segments).strip()
+        if not text:
+            continue
+        probs = [segment_confidence(s) for s in segments]
+        probs = [p for p in probs if p is not None]
+        rows.append(
+            {
+                'start_ms': round(chunk['start'] / 16),
+                'end_ms': round(chunk['end'] / 16),
+                'text': text,
+                'confidence': sum(probs) / len(probs) if probs else None,
+            }
+        )
+    return rows, info
+
+
+def emit(requested_model, info, rows, notes):
     result = {
         'contract_version': 1,
         'adapter_id': 'faster-whisper',

@@ -40,12 +40,33 @@ pub const PROVENANCE_PREFIX: &str = "translate:";
 pub const OVERLONG_FACTOR: usize = 4;
 pub const OVERLONG_SLACK: usize = 40;
 
+/// Common spellings agents and users type for the supported targets.
+const TARGET_ALIASES: &[(&str, &str)] = &[
+    ("zh", "zh-Hans"),
+    ("zh-CN", "zh-Hans"),
+    ("zh-SG", "zh-Hans"),
+    ("zh_CN", "zh-Hans"),
+    ("chinese", "zh-Hans"),
+    ("zh-TW", "zh-Hant"),
+    ("zh-HK", "zh-Hant"),
+    ("zh_TW", "zh-Hant"),
+    ("en-US", "en"),
+    ("en-GB", "en"),
+    ("english", "en"),
+];
+
 pub fn normalize_target_language(value: &str) -> Result<&'static str, String> {
     let value = value.trim();
     TARGET_LANGUAGES
         .iter()
         .copied()
         .find(|known| known.eq_ignore_ascii_case(value))
+        .or_else(|| {
+            TARGET_ALIASES
+                .iter()
+                .find(|(alias, _)| alias.eq_ignore_ascii_case(value))
+                .map(|(_, tag)| *tag)
+        })
         .ok_or_else(|| {
             format!(
                 "unsupported target language {value:?}; expected one of {}",
@@ -57,8 +78,8 @@ pub fn normalize_target_language(value: &str) -> Result<&'static str, String> {
 fn language_name(tag: &str) -> &str {
     match tag {
         "en" => "English",
-        "zh-Hans" => "Simplified Chinese",
-        "zh-Hant" => "Traditional Chinese",
+        "zh-Hans" => "Simplified Chinese (简体中文)",
+        "zh-Hant" => "Traditional Chinese (繁體中文)",
         "ja" => "Japanese",
         "ko" => "Korean",
         other => other,
@@ -269,6 +290,13 @@ pub fn system_prompt(source_language: Option<&str>, target_language: &str) -> St
         .map(language_name)
         .unwrap_or("the source language");
     let target = language_name(target_language);
+    // Small local models copy the Japanese kanji (東京, 會) into a Simplified
+    // Chinese line; naming the script with examples cuts that down.
+    let script = match target_language {
+        "zh-Hans" => "\n9. Write every Chinese character in simplified form (简体字), e.g. 东京 not 東京, 从 not 從, 会 not 會. Never output traditional characters or copy Japanese kanji.",
+        "zh-Hant" => "\n9. Write every Chinese character in traditional form (繁體字), e.g. 東京 not 东京, 從 not 从. Never output simplified characters.",
+        _ => "",
+    };
     format!(
         "You translate {source} ASMR, voice-drama and audio-play dialogue into {target} as a voice-over dub script.\n\
 Rules:\n\
@@ -279,7 +307,7 @@ Rules:\n\
 5. If non-verbal sounds are mixed with real speech, translate only the speech and drop meaningless fillers; keep short words that answer, deny, confirm, call out or express surprise.\n\
 6. Do not soften, censor, explain or annotate whispered, intimate or adult content.\n\
 7. context_before and context_after are neighbouring lines for reference only. Never translate or return them.\n\
-8. Output no notes, brackets, sound-effect tags, romanization or source-language text.\n\
+8. Output no notes, brackets, sound-effect tags, romanization or source-language text.{script}\n\
 Respond with strict JSON only: {{\"translations\":[{{\"id\":<id>,\"text\":\"<{target} line, or empty string>\"}}]}}"
     )
 }
@@ -295,7 +323,9 @@ pub fn build_user_message(request: &TranslateRequest) -> String {
         lines
             .iter()
             .map(|line| {
-                json!({ "id": line.id, "source": line.source_text, "translation": line.translated_text })
+                // No id: a context line is never answered, and small models
+                // answer an id they see (observed with qwen2.5:1.5b).
+                json!({ "source": line.source_text, "translation": line.translated_text })
             })
             .collect::<Vec<_>>()
     };
@@ -819,6 +849,9 @@ mod tests {
         let system = system_prompt(Some("ja"), "zh-Hant");
         assert!(system.contains("Japanese"));
         assert!(system.contains("Traditional Chinese"));
+        assert!(system.contains("繁體字"));
+        assert!(system_prompt(Some("ja"), "zh-Hans").contains("简体字"));
+        assert!(!system_prompt(Some("ja"), "en").contains("9. "));
         assert!(system.contains("Glossary"));
         assert!(system.contains("\"translations\""));
     }
@@ -826,10 +859,12 @@ mod tests {
     #[test]
     fn target_languages_are_validated() {
         assert_eq!(normalize_target_language("zh-hans").unwrap(), "zh-Hans");
+        assert_eq!(normalize_target_language("zh").unwrap(), "zh-Hans");
+        assert_eq!(normalize_target_language("zh-TW").unwrap(), "zh-Hant");
+        assert_eq!(normalize_target_language("en-US").unwrap(), "en");
+        assert!(normalize_target_language("fr").is_err());
         assert_eq!(normalize_target_language(" EN ").unwrap(), "en");
         assert_eq!(normalize_target_language("zh-Hant").unwrap(), "zh-Hant");
-        assert!(normalize_target_language("fr").is_err());
-        assert!(normalize_target_language("zh").is_err());
     }
 
     #[test]

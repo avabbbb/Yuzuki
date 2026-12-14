@@ -12,7 +12,9 @@ Writes MP3 bytes to output_path and prints ONE JSON line on stdout:
 or, with exit code 1:
     {"ok": false, "error": {"code": "network"|"invalid_input"|"synthesis_failed",
                              "message": str, "retryable": bool}}
-Honors HTTPS_PROXY / HTTP_PROXY.
+Honors HTTPS_PROXY / HTTP_PROXY / NO_PROXY through edge-tts's own
+aiohttp session (trust_env), which also decodes percent-encoded proxy
+credentials; passing the URL as proxy= would reject a ':' in them.
 """
 
 from __future__ import annotations
@@ -74,8 +76,7 @@ def parse_request(raw: bytes) -> dict:
 
 
 async def synth_mp3(text: str, voice: str, rate: str, pitch: str, volume: str) -> bytes:
-    proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY")
-    communicate = edge_tts.Communicate(text, voice, rate=rate, pitch=pitch, volume=volume, proxy=proxy)
+    communicate = edge_tts.Communicate(text, voice, rate=rate, pitch=pitch, volume=volume)
     chunks = []
     async for chunk in communicate.stream():
         if chunk["type"] == "audio":

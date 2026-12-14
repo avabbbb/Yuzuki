@@ -10,7 +10,7 @@ Exit codes: 0 success, 1 other (including job_failed), 2 usage, 3 desktop_not_ru
 
 | Command | Status | Operation |
 |---|---|---|
-| yuzuki run <file-or-link> [--to <lang>] [--language <lang>] [--asr-provider <id>] [--asr-model <id>] [--translate-provider <id> --translate-model <id>] [--voice-profile-id <id>] [--steps asr,translate,tts,mix] [--output <file.wav>] [--dest-dir <dir>] [--force-asr] [--timeout <s>] [--quiet] --json | implemented | media.import or web_video.enqueue, then asr.run, translate.run, tts.synthesize per translated segment, mix.export; waits on each job via job.list (progress on stderr). ASR is skipped when the media already has segments unless --force-asr |
+| yuzuki run <file-or-link> [--to <lang>] [--language <lang>] [--asr-provider <id>] [--asr-model <id>] [--translate-provider <id> --translate-model <id>] [--voice-profile-id <id>] [--steps asr,translate,tts,mix] [--output <file.wav>] [--dest-dir <dir>] [--force-asr] [--timeout <s>] [--quiet] --json | implemented | media.import or web_video.enqueue, then asr.run, translate.run, tts.synthesize per translated segment, mix.export; waits on each job via job.list (progress on stderr). ASR is skipped when the media already has segments unless --force-asr. --to accepts en, zh-Hans/zh/zh-CN, zh-Hant/zh-TW/zh-HK and the voice profile is resolved before any work; lines left untranslated are retried once and reported in warnings; step outputs omit per-segment rows |
 | yuzuki job wait --id <job-id> [--timeout <s>] --json | implemented | job.list until the job is terminal; failed exits 1 (job_failed), cancelled 8, timeout 9 |
 | yuzuki agent install [--host agents\|claude-code\|all] [--project <dir>] [--dry-run] --json | implemented | none (local files): writes this Skill to ~/.agents/skills/yuzuki and, when Claude Code is installed, ~/.claude/skills/yuzuki |
 | yuzuki agent status --json / yuzuki agent uninstall --json | implemented | none (local files) |
@@ -31,6 +31,8 @@ Exit codes: 0 success, 1 other (including job_failed), 2 usage, 3 desktop_not_ru
 | Command | Status | Operation |
 |---|---|---|
 | yuzuki call provider.list --json | implemented | provider.list (secret references only, no raw keys) |
+| yuzuki call provider.models --input '{"provider_id":"<id>"}' --json | implemented | provider.models (built-in list for local runtimes, last discovered list otherwise; no network) |
+| yuzuki call voice.list --json | implemented | voice.list (voice profiles; created in the Desktop) |
 | yuzuki provider list --json | planned | provider.list |
 | yuzuki provider show <provider-id> --json | planned | none |
 | yuzuki provider test <provider-id> --json | planned | none |

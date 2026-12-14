@@ -19,8 +19,12 @@ YUZUKI Desktop owns all state (library, transcripts, providers, jobs). You drive
 
 ~~~bash
 yuzuki init --json                 # Desktop running? which operations? runtime health
-yuzuki call provider.list --json   # configured providers: id, name, kind, enabled
+yuzuki call provider.list --json   # configured providers: id, name, kind, availability
+yuzuki call provider.models --input '{"provider_id":"<id>"}' --json   # model ids + capabilities
+yuzuki call voice.list --json      # voice profiles for TTS (made in the Desktop's Voices panel)
 ~~~
+
+Pick the ASR provider whose `kind` is a speech runtime (faster-whisper, funasr-sensevoice, apple-speech) with `availability` `ready`, and a translation model whose capabilities include `text.translate`. If there is no voice profile, the dub cannot be voiced: offer subtitles only (`--steps asr,translate`) and ask the user to add a voice in the Desktop.
 
 ## The whole dub in one command
 
@@ -33,6 +37,9 @@ yuzuki run <file-or-link> --to zh --language ja \
 
 - Input: a local audio/video file, or a YouTube, Bilibili, Douyin or TikTok link (downloaded with yt-dlp, audio only, then imported).
 - Steps: `asr,translate,tts,mix` by default; choose with `--steps` (for example `--steps asr` for a transcript only, `--steps asr,translate` for subtitles only).
+- `--to`: `zh` / `zh-Hans` (Simplified), `zh-TW` / `zh-Hant` (Traditional) or `en`; checked before any work starts.
+- Voice: `--voice-profile-id`, else the only profile for the target language, else the only profile. With several candidates the run stops before any work and lists them: ask the user which.
+- `warnings` in the result lists lines the model left untranslated (the run retries them once); those lines keep the original audio. Tell the user, and offer a stronger model or editing the lines.
 - ASR is skipped when the media already has segments (same-name .srt/.vtt/.lrc next to the file, or an earlier run); `--force-asr` redoes it.
 - Waits for every job and prints progress on stderr; the JSON result has `media_id`, `output` and each step's job. Long files take minutes; the default timeout is 4 h and the jobs keep running if you stop waiting (`yuzuki job wait --id <id> --json`).
 - Then offer subtitles: `yuzuki segment list --media-id <id> --json` returns every line with `source_text` and `translated_text`.

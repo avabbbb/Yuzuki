@@ -53,6 +53,8 @@ Registered operations (first slice):
 | `job.cancel` | yes | no | none |
 | `runtime.doctor` | no | no | none |
 | `provider.list` | no | no | none |
+| `provider.models` | no | no | none |
+| `voice.list` | no | no | none |
 
 Invariants, covered by tests:
 - names are unique and the metadata matches this table;
@@ -151,7 +153,7 @@ Bundled: scripts/build-sidecars.mjs builds yuzuki and yuzuki-mcp for the target 
 
 init never launches without --launch: when nothing answers it still exits 0 with desktop.running false, doctor null and a next step. app ensure connects first and launches only on desktop_not_running; any other error (protocol_mismatch, unauthorized) is returned as is.
 
-Planned, not implemented: provider list/models on the CLI (the provider.list operation is reachable through yuzuki call provider.list), profile list/resolve, profile-keyed runtime plan/install, library list, work/track show, segment show, the process commands, job show/retry.
+Planned, not implemented: dedicated provider/voice subcommands (provider.list, provider.models and voice.list are reachable through yuzuki call), provider and voice profile creation (Desktop only, on purpose: keys and cloud voices are the user's choice), profile list/resolve, profile-keyed runtime plan/install, library list, work/track show, segment show, the process commands, job show/retry.
 
 ## Agent end-to-end test
 
@@ -168,7 +170,7 @@ The fixture registers a test-only regenerate runner that synthesizes with MockTt
 | 5 edit one sentence | segment.update | yes | operations.rs: SegmentUpdate |
 | 6 BYOK translation provider | none | no | operations.rs registry: no provider or secret write op |
 | 7 translate | translate.run (+ job.list) | yes (queues the translate job; needs a configured translation provider) | operations.rs: TranslateRun |
-| 8 configure TTS runtime/voice | none (fixture seeds the voice profile) | no | voice.rs: save is not registered |
+| 8 configure TTS runtime/voice | voice.list (read); creation stays in the Desktop | partial: list is run; save is not registered | voice.rs: save is not registered |
 | 9 regenerate only that sentence | segment.regenerate | yes, with the test-support mock runner | operations.rs: SegmentRegenerate; test_support.rs: mock_regenerate_runner |
 | 10 continue playback with the generated variant | none (the active take is checked in SQLite) | no | operations.rs registry: no playback op |
 

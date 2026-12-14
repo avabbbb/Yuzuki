@@ -199,6 +199,8 @@ static REGISTRY: &[Entry] = &[
     entry::<JobCancel>(),
     entry::<RuntimeDoctor>(),
     entry::<ProviderList>(),
+    entry::<ProviderModels>(),
+    entry::<VoiceList>(),
     entry::<RuntimePlan>(),
     entry::<RuntimeInstall>(),
     entry::<MediaList>(),
@@ -618,6 +620,71 @@ impl Operation for ProviderList {
                 .then_with(|| a.name.cmp(&b.name))
         });
         Ok(providers)
+    }
+}
+
+// ----- provider.models -----
+
+pub struct ProviderModels;
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderModelsInput {
+    pub provider_id: String,
+}
+
+impl Operation for ProviderModels {
+    type Input = ProviderModelsInput;
+    /// The provider's known models with their effective capabilities
+    /// (speech.asr, text.translate, speech.tts, ...): the built-in list for a
+    /// system-managed runtime, the last discovered list otherwise. Discovery
+    /// itself (a network call) stays in the Desktop's Settings.
+    type Output = Vec<crate::providers::ModelDescriptor>;
+    const META: OperationMeta = OperationMeta {
+        name: "provider.models",
+        mutates: false,
+        expected_revision: false,
+        side_effects: &[],
+        cancellation: Cancellation::None,
+    };
+    fn run(ctx: &OperationContext<'_>, input: Self::Input) -> Result<Self::Output, OperationError> {
+        let id = input.provider_id.trim();
+        if crate::providers::builtin_provider(id).is_some() {
+            return Ok(crate::providers::builtin_provider_models(id));
+        }
+        let db = ctx.db()?;
+        if db.get_provider(id).map_err(db_error)?.is_none() {
+            return Err(OperationError::new(
+                "not_found",
+                false,
+                format!("provider {id} not found (yuzuki call provider.list --json lists them)"),
+            ));
+        }
+        db.list_provider_models(id).map_err(db_error)
+    }
+}
+
+// ----- voice.list -----
+
+pub struct VoiceList;
+
+impl Operation for VoiceList {
+    type Input = NoInput;
+    /// Voice profiles for TTS (id, name, provider, voice, language). They are
+    /// created in the Desktop's Voices panel.
+    type Output = Vec<crate::voice::VoiceProfile>;
+    const META: OperationMeta = OperationMeta {
+        name: "voice.list",
+        mutates: false,
+        expected_revision: false,
+        side_effects: &[],
+        cancellation: Cancellation::None,
+    };
+    fn run(
+        ctx: &OperationContext<'_>,
+        _input: Self::Input,
+    ) -> Result<Self::Output, OperationError> {
+        crate::voice::list(ctx.db()?.connection()).map_err(db_error)
     }
 }
 
