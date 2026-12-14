@@ -1,10 +1,19 @@
 # YUZUKI CLI Reference
 
-The yuzuki binary (crates/yuzuki-cli) is a client of the running Desktop's local control endpoint. Each implemented command is one Operation Registry call; the Desktop does all validation. Installers ship yuzuki and yuzuki-mcp next to the Desktop executable. Commands marked planned do not exist yet: do not invoke them, follow SKILL.md "Implementation status".
+The yuzuki binary (crates/yuzuki-cli) is a client of the running Desktop's local control endpoint. Each implemented command is one Operation Registry call; the Desktop does all validation. Installers ship yuzuki next to the Desktop executable. Commands marked planned do not exist yet: do not invoke them.
 
 Global flags: --json (one envelope on stdout: {"ok":true,"data":...} or {"ok":false,"error":{"code":...,"message":...}}), --control-file <path> (else YUZUKI_CONTROL_FILE, else the Desktop's app data directory), --launch (start the Desktop when it is not running; never implied).
 
-Exit codes: 0 success, 1 other, 2 usage, 3 desktop_not_running / launch_failed, 4 unauthorized, 5 revision_conflict, 6 not_found, 7 invalid_input, 8 cancelled / superseded.
+Exit codes: 0 success, 1 other (including job_failed), 2 usage, 3 desktop_not_running / launch_failed, 4 unauthorized, 5 revision_conflict, 6 not_found, 7 invalid_input, 8 cancelled / superseded, 9 timeout.
+
+## One-shot and agent setup
+
+| Command | Status | Operation |
+|---|---|---|
+| yuzuki run <file-or-link> [--to <lang>] [--language <lang>] [--asr-provider <id>] [--asr-model <id>] [--translate-provider <id> --translate-model <id>] [--voice-profile-id <id>] [--steps asr,translate,tts,mix] [--output <file.wav>] [--dest-dir <dir>] [--force-asr] [--timeout <s>] [--quiet] --json | implemented | media.import or web_video.enqueue, then asr.run, translate.run, tts.synthesize per translated segment, mix.export; waits on each job via job.list (progress on stderr). ASR is skipped when the media already has segments unless --force-asr |
+| yuzuki job wait --id <job-id> [--timeout <s>] --json | implemented | job.list until the job is terminal; failed exits 1 (job_failed), cancelled 8, timeout 9 |
+| yuzuki agent install [--host agents\|claude-code\|all] [--project <dir>] [--dry-run] --json | implemented | none (local files): writes this Skill to ~/.agents/skills/yuzuki and, when Claude Code is installed, ~/.claude/skills/yuzuki |
+| yuzuki agent status --json / yuzuki agent uninstall --json | implemented | none (local files) |
 
 ## App
 
@@ -42,16 +51,20 @@ Exit codes: 0 success, 1 other, 2 usage, 3 desktop_not_running / launch_failed, 
 
 | Command | Status | Operation |
 |---|---|---|
-| yuzuki source list --json | planned | none |
-| yuzuki source search <adapter> "<query>" --json | planned | none |
-| yuzuki source inspect <remote-id> --json | planned | none |
-| yuzuki source acquire <remote-id> --json | planned | none |
+| yuzuki source list --json | implemented | source.list |
+| yuzuki source search --source-id dlsite --query "<keyword or RJ>" [--limit n] --json | implemented | source.search |
+| yuzuki source get-work --source-id dlsite --remote-id <RJ> [--refresh] --json | implemented | source.get_work |
+| yuzuki dlsite status / library / logout --json | implemented | dlsite.session_status / dlsite.library / dlsite.logout (sign-in itself is in the Desktop) |
+| yuzuki download enqueue --source-id dlsite --remote-id <RJ> [--asset-id ..] --dest-dir <dir> [--no-import] --json | implemented | download.enqueue |
+| yuzuki download list [--status ..] / cancel --id / retry --id --json | implemented | download.list / download.cancel / download.retry |
+| yuzuki web-video add <url> --dest-dir <dir> [--video] --json | implemented | web_video.enqueue (YouTube, Bilibili, Douyin, TikTok; yt-dlp, no site login; the file is imported when the job succeeds) |
 
 ## Library
 
 | Command | Status | Operation |
 |---|---|---|
 | yuzuki media list --json | implemented | media.list |
+| yuzuki media import <file>... --json | implemented | media.import (absolute or relative files; same-name srt/vtt/lrc sidecars seed segments) |
 | yuzuki media import-folder <path> --json | implemented | media.import_folder (recursive; same-name srt/vtt/lrc sidecars seed segments; returns the media items) |
 | yuzuki library list --json | planned | none |
 | yuzuki work show <work-id> --json | planned | none |
@@ -85,5 +98,6 @@ Exit codes: 0 success, 1 other, 2 usage, 3 desktop_not_running / launch_failed, 
 |---|---|---|
 | yuzuki job list [--media-id n] [--segment-id n] [--kind ..] [--status ..] [--limit n] --json | implemented | job.list |
 | yuzuki job cancel --id <job-id> --json | implemented | job.cancel |
+| yuzuki job wait --id <job-id> [--timeout <s>] --json | implemented | job.list polling |
 | yuzuki job show <job-id> --json | planned | none (job list returns all) |
 | yuzuki job retry <job-id> | planned | none |

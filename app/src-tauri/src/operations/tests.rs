@@ -129,6 +129,7 @@ fn registry_names_are_unique_and_metadata_matches_the_contract() {
             "runtime.install",
             "media.list",
             "media.import_folder",
+            "media.import",
             "asr.run",
             "translate.run",
             "tts.synthesize",
@@ -144,7 +145,8 @@ fn registry_names_are_unique_and_metadata_matches_the_contract() {
             "download.enqueue",
             "download.list",
             "download.cancel",
-            "download.retry"
+            "download.retry",
+            "web_video.enqueue"
         ]
     );
     let meta = |name: &str| {
@@ -184,6 +186,8 @@ fn registry_names_are_unique_and_metadata_matches_the_contract() {
         "download.enqueue",
         "download.cancel",
         "download.retry",
+        "media.import",
+        "web_video.enqueue",
     ] {
         assert!(meta(name).mutates, "{name} mutates");
     }
@@ -659,4 +663,69 @@ fn download_ops_queue_local_assets_list_and_cancel() {
 
     let _ = std::fs::remove_dir_all(&src);
     let _ = std::fs::remove_dir_all(&dest);
+}
+
+#[test]
+fn media_import_takes_files_and_seeds_sidecars() {
+    let dir = temp_media_dir("import-files");
+    std::fs::write(dir.join("track.wav"), b"RIFF").unwrap();
+    std::fs::write(
+        dir.join("track.srt"),
+        "1\n00:00:01,000 --> 00:00:02,500\nおやすみ\n\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("notes.txt"), "not media").unwrap();
+    let wav = dir.join("track.wav").to_str().unwrap().to_string();
+
+    let fx = Fixture::new();
+    let imported = by_name::<MediaImport>(&fx.ctx(), &json!({ "paths": [wav] })).unwrap();
+    let media_id = imported[0]["id"].as_i64().unwrap();
+    let segments = invoke_json(&fx.ctx(), "segment.list", json!({ "media_id": media_id })).unwrap();
+    assert!(segments.to_string().contains("おやすみ"), "{segments}");
+
+    let txt = dir.join("notes.txt").to_str().unwrap().to_string();
+    let not_media = by_name::<MediaImport>(&fx.ctx(), &json!({ "paths": [txt] }));
+    assert_eq!(code(&not_media), "invalid_input");
+    let relative = by_name::<MediaImport>(&fx.ctx(), &json!({ "paths": ["track.wav"] }));
+    assert_eq!(code(&relative), "invalid_input");
+    let missing = dir.join("gone.wav").to_str().unwrap().to_string();
+    let missing = by_name::<MediaImport>(&fx.ctx(), &json!({ "paths": [missing] }));
+    assert_eq!(code(&missing), "not_found");
+    let empty = by_name::<MediaImport>(&fx.ctx(), &json!({ "paths": [] }));
+    assert_eq!(code(&empty), "invalid_input");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn web_video_enqueue_queues_supported_links_only() {
+    let fx = Fixture::new();
+    fx.jobs.register_runner(
+        crate::sources::web_video::WEB_VIDEO_JOB,
+        Arc::new(|_: &crate::jobs::JobHandle| Ok(json!({}))),
+    );
+    let dest = temp_media_dir("web-video");
+    let dest = dest.to_str().unwrap();
+    let queued = by_name::<WebVideoEnqueue>(
+        &fx.ctx(),
+        &json!({ "url": "https://www.bilibili.com/video/BV1xx411c7mD", "dest_dir": dest }),
+    )
+    .unwrap();
+    assert_eq!(queued["site"], json!("bilibili"), "{queued}");
+    assert!(queued["job_id"].as_str().is_some_and(|id| !id.is_empty()));
+    let douyin = by_name::<WebVideoEnqueue>(
+        &fx.ctx(),
+        &json!({ "url": "https://www.douyin.com/video/7300000000000000000", "dest_dir": dest, "media": "video" }),
+    )
+    .unwrap();
+    assert_eq!(douyin["site"], json!("douyin"));
+    let other = by_name::<WebVideoEnqueue>(
+        &fx.ctx(),
+        &json!({ "url": "https://example.com/a.mp4", "dest_dir": dest }),
+    );
+    assert_eq!(code(&other), "invalid_input");
+    let relative = by_name::<WebVideoEnqueue>(
+        &fx.ctx(),
+        &json!({ "url": "https://youtu.be/abc", "dest_dir": "downloads" }),
+    );
+    assert_eq!(code(&relative), "invalid_input");
 }

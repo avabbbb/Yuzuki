@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tauri::Url;
 
-use crate::jobs::{JobError, JobRunner};
+use crate::jobs::{JobError, JobRunner, JobStore, NewJob};
 
 pub const WEB_VIDEO_JOB: &str = "web_video.download";
 
@@ -401,4 +401,60 @@ mod tests {
         assert_eq!(line.split('\t').count(), 7);
         assert!(line.starts_with(".bilibili.com\tTRUE"));
     }
+}
+
+/// A queued web video download.
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub struct WebVideoQueued {
+    pub job_id: String,
+    pub site: String,
+}
+
+/// Validates the link and folder and queues one download. Shared by the
+/// in-app "Add to YUZUKI" button (which passes the site window's cookies)
+/// and the web_video.enqueue operation used by the CLI and MCP (no cookies).
+pub fn enqueue(
+    jobs: &Arc<JobStore>,
+    url: &str,
+    dest_dir: &str,
+    media: Option<&str>,
+    cookies: Option<PathBuf>,
+) -> Result<WebVideoQueued, String> {
+    let discard = |cookies: &Option<PathBuf>| {
+        if let Some(path) = cookies {
+            let _ = std::fs::remove_file(path);
+        }
+    };
+    let parsed: Url = match url.trim().parse() {
+        Ok(parsed) => parsed,
+        Err(_) => {
+            discard(&cookies);
+            return Err(format!("Not a link: {url}"));
+        }
+    };
+    let Some(site) = site_for(&parsed) else {
+        discard(&cookies);
+        return Err("Only YouTube, Bilibili, Douyin and TikTok links can be added this way".into());
+    };
+    let dest = dest_dir.trim();
+    if dest.is_empty() || !Path::new(dest).is_absolute() {
+        discard(&cookies);
+        return Err("Choose a download folder first (an absolute path)".into());
+    }
+    let media = match media {
+        Some("video") => "video",
+        _ => "audio",
+    };
+    let job = jobs
+        .submit(NewJob::new(WEB_VIDEO_JOB, 0).input(job_input(
+            parsed.as_str(),
+            dest,
+            media,
+            cookies.as_deref(),
+        )))
+        .inspect_err(|_| discard(&cookies))?;
+    Ok(WebVideoQueued {
+        job_id: job.id,
+        site: site.to_string(),
+    })
 }

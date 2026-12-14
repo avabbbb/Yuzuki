@@ -115,6 +115,13 @@ where
 }
 
 /// Extensions accepted by the media picker in App.tsx.
+/// Whether path has a media extension YUZUKI imports.
+pub(crate) fn is_media_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| MEDIA_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
+}
+
 const MEDIA_EXTENSIONS: &[&str] = &[
     "mp3", "m4a", "wav", "flac", "ogg", "opus", "aac", "m4b", "mp4", "m4v", "webm", "mkv", "mov",
     "avi",

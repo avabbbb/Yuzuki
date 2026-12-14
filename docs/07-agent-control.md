@@ -74,6 +74,15 @@ Implemented in `app/src-tauri/src/control.rs` (tests in `control/tests.rs`). The
 - `provider.list` returns provider configs carrying only `secret_ref`, an OS keyring reference; raw provider keys never cross the endpoint.
 - HTTP/1.1, one request per connection, no chunked bodies, a 4 MiB body cap and a 10 s read timeout.
 
+## Bring your own agent (Skill + CLI)
+
+The default integration is a Skill plus the CLI, not MCP: each step is one shell command with a JSON envelope, which costs the agent less than an MCP round trip and needs no host configuration.
+
+- `yuzuki agent install [--host agents|claude-code|all] [--project <dir>] [--dry-run] --json` writes the Skill compiled into the CLI to `~/.agents/skills/yuzuki` (read by Codex, Cursor, Gemini CLI, GitHub Copilot) and, when Claude Code is installed, `~/.claude/skills/yuzuki`. The user-scope copy names the CLI's absolute path, so agents can run it when `yuzuki` is not on PATH; a `--project` copy stays as shipped. Install is idempotent; uninstall removes only a folder whose SKILL.md is `name: yuzuki`. `agent status` reports absent / current / outdated. It registers no MCP server.
+- `yuzuki run <file-or-link> ...` is the whole dub in one call: `media.import` (or `web_video.enqueue` for a YouTube / Bilibili / Douyin / TikTok link, waiting for its download job), `asr.run` (skipped when the media already has segments unless `--force-asr`), `translate.run`, one `tts.synthesize` per translated segment, `mix.export`. It waits on each job through `job.list`, prints progress on stderr, and returns `media_id`, `output` and every step's job. A failed job ends it with `job_failed` (exit 1), a cancelled one with exit 8, the timeout with `timeout` (exit 9); jobs keep running in the Desktop after a timeout.
+- `yuzuki job wait --id <id>` waits for any job the same way.
+- Operations added for this: `media.import` (files, with sidecar subtitles, as `media.import_folder`) and `web_video.enqueue` (a link and an absolute download folder; no site cookies on this path, so signed-in downloads stay in the Desktop's site windows).
+
 ## Why a Skill
 
 The Skill provides host-agnostic instructions for:

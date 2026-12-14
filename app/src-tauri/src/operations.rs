@@ -203,6 +203,7 @@ static REGISTRY: &[Entry] = &[
     entry::<RuntimeInstall>(),
     entry::<MediaList>(),
     entry::<MediaImportFolder>(),
+    entry::<MediaImport>(),
     entry::<AsrRun>(),
     entry::<TranslateRun>(),
     entry::<TtsSynthesize>(),
@@ -219,6 +220,7 @@ static REGISTRY: &[Entry] = &[
     entry::<DownloadList>(),
     entry::<DownloadCancel>(),
     entry::<DownloadRetry>(),
+    entry::<WebVideoEnqueue>(),
 ];
 
 /// Every registered operation, in a stable order.
@@ -709,21 +711,98 @@ impl Operation for MediaImportFolder {
     }
 }
 
+// ----- media.import -----
+
+pub struct MediaImport;
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MediaImportInput {
+    /// Absolute paths of media files. Same-directory srt/vtt/lrc sidecars
+    /// seed their transcripts, as with media.import_folder.
+    pub paths: Vec<String>,
+}
+
+impl Operation for MediaImport {
+    type Input = MediaImportInput;
+    /// The imported (or already present) media items, in input order.
+    type Output = Vec<MediaItem>;
+    const META: OperationMeta = OperationMeta {
+        name: "media.import",
+        mutates: true,
+        expected_revision: false,
+        side_effects: &[SideEffect::DbWrite],
+        cancellation: Cancellation::None,
+    };
+    fn run(ctx: &OperationContext<'_>, input: Self::Input) -> Result<Self::Output, OperationError> {
+        if input.paths.is_empty() {
+            return Err(OperationError::new(
+                "invalid_input",
+                false,
+                "paths is empty",
+            ));
+        }
+        let mut files = Vec::with_capacity(input.paths.len());
+        for raw in &input.paths {
+            let path = Path::new(raw);
+            if !path.is_absolute()
+                || path
+                    .components()
+                    .any(|component| matches!(component, Component::ParentDir))
+            {
+                return Err(OperationError::new(
+                    "invalid_input",
+                    false,
+                    format!("media path must be absolute without '..': {raw}"),
+                ));
+            }
+            if !path.is_file() {
+                return Err(OperationError::new(
+                    "not_found",
+                    false,
+                    format!("media file does not exist: {raw}"),
+                ));
+            }
+            if !crate::is_media_path(path) {
+                return Err(OperationError::new(
+                    "invalid_input",
+                    false,
+                    format!("not a supported audio/video file: {raw}"),
+                ));
+            }
+            files.push(path.to_path_buf());
+        }
+        import_paths(ctx, &files)
+    }
+}
+
 /// Imports media files as media.import_folder does (duration probe, sidecar
 /// subtitles, import hook); landed downloads reuse it.
 pub fn import_paths(
     ctx: &OperationContext<'_>,
     files: &[std::path::PathBuf],
 ) -> Result<Vec<MediaItem>, OperationError> {
+    // Probe every file before taking the DB lock: probing reads each file's
+    // header, and holding the lock meanwhile stalled every other library
+    // call (the window's own playback saves included) for the whole folder.
+    let probed: Vec<(&str, Option<i64>)> = files
+        .iter()
+        // The library stores UTF-8 paths; a non-UTF-8 name cannot round-trip.
+        .filter_map(|file| file.to_str())
+        .map(|file| {
+            (
+                file,
+                crate::media_decode::probe_duration_ms(Path::new(file)),
+            )
+        })
+        .collect();
     let imported = {
         let mut db = ctx.db()?;
-        let mut imported = Vec::with_capacity(files.len());
-        for file in files {
-            // The library stores UTF-8 paths; a non-UTF-8 name cannot round-trip.
-            let Some(file) = file.to_str() else { continue };
+        let mut imported = Vec::with_capacity(probed.len());
+        for (file, probe) in probed {
             let mut item = db.import_media(file).map_err(db_error)?;
             if item.duration_ms <= 0 {
-                if let Some(ms) = crate::media_decode::probe_duration_ms(Path::new(file)) {
+                if let Some(ms) = probe {
                     db.update_media_duration(item.id, ms).map_err(db_error)?;
                     item.duration_ms = ms;
                 }
@@ -1528,3 +1607,50 @@ impl Operation for DownloadRetry {
 
 #[cfg(test)]
 mod tests;
+
+// ----- web_video.enqueue -----
+
+pub struct WebVideoEnqueue;
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WebVideoEnqueueInput {
+    /// A YouTube, Bilibili, Douyin or TikTok page link.
+    pub url: String,
+    /// Absolute folder the download lands in; the file is then imported.
+    pub dest_dir: String,
+    /// "audio" (default) or "video".
+    #[serde(default)]
+    pub media: Option<String>,
+}
+
+impl Operation for WebVideoEnqueue {
+    type Input = WebVideoEnqueueInput;
+    /// The queued web_video.download job; its output lists the files, which
+    /// are imported into the library when it succeeds.
+    type Output = crate::sources::web_video::WebVideoQueued;
+    const META: OperationMeta = OperationMeta {
+        name: "web_video.enqueue",
+        mutates: true,
+        expected_revision: false,
+        side_effects: &[
+            SideEffect::JobWrite,
+            SideEffect::Network,
+            SideEffect::ProcessSpawn,
+            SideEffect::DbWrite,
+        ],
+        cancellation: Cancellation::Job,
+    };
+    fn run(ctx: &OperationContext<'_>, input: Self::Input) -> Result<Self::Output, OperationError> {
+        // No site cookies on this path: signed-in downloads go through the
+        // Desktop's site windows ("Add to YUZUKI").
+        crate::sources::web_video::enqueue(
+            ctx.jobs,
+            &input.url,
+            &input.dest_dir,
+            input.media.as_deref(),
+            None,
+        )
+        .map_err(|message| OperationError::new("invalid_input", false, message))
+    }
+}

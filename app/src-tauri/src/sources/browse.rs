@@ -14,7 +14,7 @@ use tauri::{AppHandle, Emitter, Manager, Url, WebviewUrl, WebviewWindowBuilder};
 
 use super::dlsite_auth;
 use super::web_video;
-use crate::jobs::{JobsState, NewJob};
+use crate::jobs::JobsState;
 
 /// Emitted to the main window when the user clicks "Add to YUZUKI".
 pub const BROWSE_ADD_EVENT: &str = "source-browse-add";
@@ -201,11 +201,7 @@ fn export_cookies(app: &AppHandle, site: &str) -> Option<PathBuf> {
     Some(path)
 }
 
-#[derive(Debug, Serialize)]
-pub struct WebVideoQueued {
-    pub job_id: String,
-    pub site: String,
-}
+pub use super::web_video::WebVideoQueued;
 
 /// Queues a YouTube / Bilibili / Douyin / TikTok page for download and import.
 /// Async on purpose: reading a webview's cookies from a sync command (which
@@ -217,41 +213,14 @@ pub async fn web_video_enqueue(
     dest_dir: String,
     media: Option<String>,
 ) -> Result<WebVideoQueued, String> {
-    let parsed: Url = url
+    let site = url
         .trim()
-        .parse()
-        .map_err(|_| format!("Not a link: {url}"))?;
-    let site = web_video::site_for(&parsed)
-        .ok_or("Only YouTube, Bilibili, Douyin and TikTok links can be added this way")?;
-    let dest = dest_dir.trim();
-    if dest.is_empty() || !std::path::Path::new(dest).is_absolute() {
-        return Err("Choose a download folder first".into());
-    }
-    let media = match media.as_deref() {
-        Some("video") => "video",
-        _ => "audio",
-    };
-    let cookies = export_cookies(&app, site);
+        .parse::<Url>()
+        .ok()
+        .and_then(|parsed| web_video::site_for(&parsed));
+    let cookies = site.and_then(|site| export_cookies(&app, site));
     let jobs = app.state::<JobsState>();
-    let job = jobs
-        .0
-        .submit(
-            NewJob::new(web_video::WEB_VIDEO_JOB, 0).input(web_video::job_input(
-                parsed.as_str(),
-                dest,
-                media,
-                cookies.as_deref(),
-            )),
-        )
-        .inspect_err(|_| {
-            if let Some(path) = &cookies {
-                let _ = std::fs::remove_file(path);
-            }
-        })?;
-    Ok(WebVideoQueued {
-        job_id: job.id,
-        site: site.to_string(),
-    })
+    web_video::enqueue(&jobs.0, &url, &dest_dir, media.as_deref(), cookies)
 }
 
 #[cfg(test)]

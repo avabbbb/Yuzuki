@@ -7,7 +7,10 @@
 //! Exit codes (stable): 0 success, 1 other, 2 usage,
 //! 3 desktop_not_running/launch_failed, 4 unauthorized,
 //! 5 revision_conflict, 6 not_found, 7 invalid_input,
-//! 8 cancelled/superseded.
+//! 8 cancelled/superseded, 9 timeout.
+
+mod agent;
+mod pipeline;
 
 use clap::{Args, Parser, Subcommand};
 use serde_json::{json, Map, Value};
@@ -80,6 +83,101 @@ enum Command {
         #[arg(long, default_value = "{}")]
         input: String,
     },
+    /// The whole dub in one command: import a file (or download a YouTube /
+    /// Bilibili / Douyin / TikTok link), transcribe, translate, synthesize
+    /// every line and mix. Waits for each job; progress goes to stderr.
+    Run(RunArgs),
+    /// Install the YUZUKI Skill for your own agent (Claude Code, Codex, Cursor,
+    /// Gemini CLI, Copilot) so it drives YUZUKI through this CLI. Needs no
+    /// running Desktop and registers no MCP server.
+    #[command(subcommand)]
+    Agent(AgentCommand),
+    /// Web video links (YouTube, Bilibili, Douyin, TikTok).
+    #[command(subcommand)]
+    WebVideo(WebVideoCommand),
+}
+
+#[derive(Args)]
+struct RunArgs {
+    /// A media file, or a YouTube / Bilibili / Douyin / TikTok link.
+    input: String,
+    /// Target language for translation and the dub, e.g. zh.
+    #[arg(long)]
+    to: Option<String>,
+    /// Source language, e.g. ja (passed to ASR and translation).
+    #[arg(long)]
+    language: Option<String>,
+    #[arg(long)]
+    asr_provider: Option<String>,
+    #[arg(long)]
+    asr_model: Option<String>,
+    #[arg(long)]
+    translate_provider: Option<String>,
+    #[arg(long)]
+    translate_model: Option<String>,
+    /// Voice profile for TTS; the Desktop default when omitted.
+    #[arg(long)]
+    voice_profile_id: Option<String>,
+    /// Steps to run, in order.
+    #[arg(long, value_delimiter = ',', default_value = "asr,translate,tts,mix")]
+    steps: Vec<String>,
+    /// Mix output (.wav); default <source>.yuzuki.<lang>.wav next to the source.
+    #[arg(long)]
+    output: Option<PathBuf>,
+    /// Where a link is downloaded; default the current directory.
+    #[arg(long)]
+    dest_dir: Option<PathBuf>,
+    /// Transcribe even when the media already has segments.
+    #[arg(long)]
+    force_asr: bool,
+    /// Give up waiting after this many seconds (jobs keep running).
+    #[arg(long, default_value_t = 4 * 3600)]
+    timeout: u64,
+    /// No progress lines on stderr.
+    #[arg(long)]
+    quiet: bool,
+}
+
+#[derive(Args)]
+struct AgentArgs {
+    /// agents (Codex, Cursor, Gemini CLI, Copilot), claude-code, or all
+    /// (repeatable; codex/cursor/gemini/copilot/claude also work). Default:
+    /// the shared ~/.agents/skills, plus Claude Code when it is installed.
+    #[arg(long = "host")]
+    hosts: Vec<String>,
+    /// Install into this project (.agents/skills, .claude/skills) instead of
+    /// your user profile.
+    #[arg(long)]
+    project: Option<PathBuf>,
+    /// Report what would change; write nothing.
+    #[arg(long)]
+    dry_run: bool,
+    #[arg(long, hide = true)]
+    home: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum AgentCommand {
+    /// Install or update the Skill.
+    Install(AgentArgs),
+    /// Remove the Skill.
+    Uninstall(AgentArgs),
+    /// What is installed where.
+    Status(AgentArgs),
+}
+
+#[derive(Subcommand)]
+enum WebVideoCommand {
+    /// web_video.enqueue: download a link with yt-dlp and import it (queues a job).
+    Add {
+        url: String,
+        /// Absolute or relative folder the file lands in.
+        #[arg(long)]
+        dest_dir: PathBuf,
+        /// Keep the video instead of audio only.
+        #[arg(long)]
+        video: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -150,6 +248,16 @@ enum JobCommand {
     Cancel {
         #[arg(long)]
         id: String,
+    },
+    /// Wait until a job finishes; fails with its error code if it fails.
+    Wait {
+        #[arg(long)]
+        id: String,
+        /// Seconds before giving up (the job keeps running).
+        #[arg(long, default_value_t = 4 * 3600)]
+        timeout: u64,
+        #[arg(long)]
+        quiet: bool,
     },
 }
 
@@ -241,6 +349,12 @@ struct PackArgs {
 enum MediaCommand {
     /// media.list
     List,
+    /// media.import: one or more files; same-name srt/vtt/lrc sidecars seed segments.
+    Import {
+        /// Media files; relative paths resolve against the current directory.
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+    },
     /// media.import_folder: recursive; same-name srt/vtt/lrc sidecars seed segments.
     ImportFolder {
         /// Folder to import; a relative path is resolved against the current directory.
@@ -337,6 +451,8 @@ enum MixCommand {
 
 /// What a command asks of the Desktop, decided before connecting.
 enum Request {
+    Run,
+    JobWait,
     Status,
     Ensure,
     Init,
@@ -362,6 +478,7 @@ pub fn exit_code(code: &str) -> u8 {
         "not_found" => 6,
         "invalid_input" => 7,
         "cancelled" | "superseded" => 8,
+        "timeout" => 9,
         _ => 1,
     }
 }
@@ -391,6 +508,24 @@ where
             return render(json, Err(ClientError::new("usage", text.trim_end())));
         }
     };
+    if let Command::Agent(command) = &cli.command {
+        let (action, args) = match command {
+            AgentCommand::Install(args) => (agent::Action::Install, args),
+            AgentCommand::Uninstall(args) => (agent::Action::Uninstall, args),
+            AgentCommand::Status(args) => (agent::Action::Status, args),
+        };
+        return render(
+            cli.json,
+            agent::run(&agent::Options {
+                action,
+                hosts: args.hosts.clone(),
+                project: args.project.clone(),
+                dry_run: args.dry_run,
+                home: args.home.clone(),
+                cli_path: None,
+            }),
+        );
+    }
     let result = request(&cli.command).and_then(|request| execute(&cli, request));
     render(cli.json, result)
 }
@@ -399,6 +534,49 @@ fn request(command: &Command) -> Result<Request, ClientError> {
     let op = |name: &str, input: Value| Ok(Request::Op(name.to_string(), input));
     match command {
         Command::Doctor => op("runtime.doctor", json!({})),
+        Command::Run(args) => {
+            // Flag mistakes are reported before any Desktop is needed.
+            pipeline::validate(&run_options(args))?;
+            Ok(Request::Run)
+        }
+        Command::Job(JobCommand::Wait { .. }) => Ok(Request::JobWait),
+        Command::Agent(_) => unreachable!("handled in run"),
+        Command::WebVideo(WebVideoCommand::Add {
+            url,
+            dest_dir,
+            video,
+        }) => {
+            let dest_dir = std::path::absolute(dest_dir).map_err(|e| {
+                ClientError::new(
+                    "invalid_input",
+                    format!("cannot resolve {}: {e}", dest_dir.display()),
+                )
+            })?;
+            op(
+                "web_video.enqueue",
+                object([
+                    ("url", Some(json!(url))),
+                    ("dest_dir", Some(json!(dest_dir.to_string_lossy()))),
+                    ("media", video.then(|| json!("video"))),
+                ]),
+            )
+        }
+        Command::Media(MediaCommand::Import { paths }) => {
+            let paths = paths
+                .iter()
+                .map(|path| {
+                    std::path::absolute(path)
+                        .map(|path| path.to_string_lossy().to_string())
+                        .map_err(|e| {
+                            ClientError::new(
+                                "invalid_input",
+                                format!("cannot resolve {}: {e}", path.display()),
+                            )
+                        })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            op("media.import", json!({ "paths": paths }))
+        }
         Command::App(AppCommand::Status) => Ok(Request::Status),
         Command::App(AppCommand::Ensure) => Ok(Request::Ensure),
         Command::Init => Ok(Request::Init),
@@ -689,7 +867,44 @@ fn execute(cli: &Cli, request: Request) -> Result<Value, ClientError> {
         Request::ListOps => serde_json::to_value(client.list_ops()?)
             .map_err(|e| ClientError::new("bad_response", e.to_string())),
         Request::Op(name, input) => client.call(&name, input),
+        Request::Run => {
+            let Command::Run(args) = &cli.command else {
+                unreachable!("Request::Run comes from Command::Run")
+            };
+            pipeline::run(&client, &run_options(args))
+        }
+        Request::JobWait => {
+            let Command::Job(JobCommand::Wait { id, timeout, quiet }) = &cli.command else {
+                unreachable!("Request::JobWait comes from job wait")
+            };
+            pipeline::wait_one(
+                &client,
+                id,
+                std::time::Duration::from_secs(*timeout),
+                *quiet,
+            )
+        }
         Request::Ensure | Request::Init => unreachable!("handled above"),
+    }
+}
+
+fn run_options(args: &RunArgs) -> pipeline::RunOptions {
+    pipeline::RunOptions {
+        input: args.input.clone(),
+        to: args.to.clone(),
+        language: args.language.clone(),
+        asr_provider: args.asr_provider.clone(),
+        asr_model: args.asr_model.clone(),
+        translate_provider: args.translate_provider.clone(),
+        translate_model: args.translate_model.clone(),
+        voice_profile_id: args.voice_profile_id.clone(),
+        steps: args.steps.clone(),
+        output: args.output.clone(),
+        dest_dir: args.dest_dir.clone(),
+        force_asr: args.force_asr,
+        timeout: std::time::Duration::from_secs(args.timeout),
+        poll: std::time::Duration::from_millis(1000),
+        quiet: args.quiet,
     }
 }
 
@@ -758,7 +973,8 @@ fn init(opts: &DiscoverOptions) -> Result<Value, ClientError> {
                 "doctor": doctor,
                 "next_steps": [
                     "yuzuki ops list --json lists every operation with its input schema",
-                    "yuzuki runtime plan --provider-id <provider> --model-id <model> --json shows downloads before any install"
+                    "yuzuki runtime plan --provider-id <provider> --model-id <model> --json shows downloads before any install",
+                    "yuzuki run <file-or-link> --to zh ... --json runs the whole dub"
                 ],
             }))
         }
@@ -768,7 +984,8 @@ fn init(opts: &DiscoverOptions) -> Result<Value, ClientError> {
             "desktop": { "running": false, "reason": error.message },
             "doctor": null,
             "next_steps": [
-                "Start YUZUKI, or run yuzuki app ensure --json to start it"
+                "Start YUZUKI, or run yuzuki app ensure --json to start it",
+                "yuzuki agent install puts the Skill where Claude Code / Codex / Cursor / Gemini CLI read skills"
             ],
         })),
         Err(error) => Err(error),

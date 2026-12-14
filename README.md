@@ -20,7 +20,7 @@ Status: active development (React + Tauri 2 + Rust + SQLite, clean-room codebase
 | Refine and translate | BYOK LLM refinement and translation via OpenAI-compatible and other providers |
 | Dubbing | Per-segment TTS, single-sentence regenerate, drift and push indicators, mix and export |
 | Runtime packs | On-demand downloads with progress, sha256 verification and resumable partial files |
-| Agent control | `yuzuki` CLI and `yuzuki-mcp` over a local control endpoint and Operation Registry |
+| Agent control (BYOA) | `yuzuki agent install` drops the YUZUKI Skill into Claude Code, Codex, Cursor, Gemini CLI and Copilot; the agent then runs `yuzuki run <file-or-link> --to zh ...` for the whole dub. `yuzuki-mcp` remains for MCP-only hosts |
 | Updates | Signed in-app updater; installs only after confirmation |
 
 ## Install

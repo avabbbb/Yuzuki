@@ -133,7 +133,7 @@ Every row in the sidebar's SOURCES list acts: 本地文件夹 imports a folder; 
 
 The main window then queues the page and the download lands in the Library on its own:
 - DLsite: the work's RJ code goes to download.enqueue with dlsite-owned-archive. If the only sign-in is inside the DLsite window, dlsite_browse_session takes that window's DLsite cookies through the same check and keyring path as dlsite_login_finish, then retries.
-- YouTube / Bilibili / Douyin / TikTok: web_video_enqueue {url, dest_dir, media: audio|video} queues a web_video.download job.
+- YouTube / Bilibili / Douyin / TikTok: web_video_enqueue {url, dest_dir, media: audio|video} queues a web_video.download job. The CLI and MCP reach the same path through the web_video.enqueue operation (`yuzuki web-video add`), without site cookies.
 
 The download folder is asked once (folder picker) and kept in localStorage yuzuki.dlsite.destDir.
 
