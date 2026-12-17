@@ -27,8 +27,40 @@ pub const CAPABILITY_VOCABULARY: &[&str] = &[
 /// sends sentence text to Microsoft's online Edge speech service. Opt-in:
 /// never a default target, never installed or enabled without the user.
 pub const EDGE_TTS_PROVIDER_ID: &str = "edge-tts";
+/// Japanese-distilled Whisper (2 decoder layers); the faster-whisper default
+/// when the source language is Japanese and no model was picked.
+pub const JAPANESE_FASTER_WHISPER_MODEL: &str = "kotoba-whisper-v2.0";
+
+/// Model a built-in local ASR provider runs when none was chosen: the
+/// catalog's first entry, except Japanese on faster-whisper.
+pub fn default_local_asr_model(
+    provider_id: &str,
+    language: Option<&str>,
+    models: &[ModelDescriptor],
+) -> String {
+    let japanese = language
+        .map(|tag| tag.trim().to_ascii_lowercase())
+        .is_some_and(|tag| tag == "ja" || tag.starts_with("ja-") || tag.starts_with("ja_"));
+    if provider_id == "local.faster-whisper"
+        && japanese
+        && models
+            .iter()
+            .any(|model| model.model_id == JAPANESE_FASTER_WHISPER_MODEL)
+    {
+        return JAPANESE_FASTER_WHISPER_MODEL.into();
+    }
+    models
+        .first()
+        .map(|model| model.model_id.clone())
+        .unwrap_or_default()
+}
 pub const EDGE_TTS_KIND: &str = "edge-tts";
 pub const EDGE_TTS_MODEL_ID: &str = "edge-tts";
+/// Offline Chinese voice: Matcha-TTS (icefall zh-baker) + Vocos on
+/// sherpa-onnx, ~140 MB, CPU, far faster than real time.
+pub const MATCHA_TTS_PROVIDER_ID: &str = "local.matcha";
+pub const MATCHA_TTS_KIND: &str = "sherpa-matcha";
+pub const MATCHA_TTS_MODEL_ID: &str = "matcha-icefall-zh-baker";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ProviderConfig {
@@ -195,6 +227,8 @@ pub fn builtin_local_providers() -> Vec<ProviderConfig> {
     let funasr_ready = crate::runtime::resolve_funasr_python().is_ok();
     // Active runtime.edge-tts pack, or the TSUBAME_EDGE_TTS_PYTHON override.
     let edge_ready = crate::runtime::resolve_edge_tts_python().is_ok();
+    // No published pack yet: ready only with the developer overrides.
+    let matcha_ready = crate::runtime::resolve_matcha_tts().is_ok();
     let apple_supported = cfg!(target_os = "macos");
     let apple_ready = apple_supported && env::var("TSUBAME_APPLE_SPEECH_HELPER").is_ok();
 
@@ -265,6 +299,18 @@ pub fn builtin_local_providers() -> Vec<ProviderConfig> {
                 "Cloud voice, opt-in: install its runtime pack to use it. Sentence text is sent to Microsoft's online Edge speech service (internet required)."
             },
         ),
+        make_builtin_provider(
+            MATCHA_TTS_PROVIDER_ID,
+            "Matcha TTS (offline Chinese)",
+            MATCHA_TTS_KIND,
+            "local_runtime",
+            matcha_ready,
+            if matcha_ready {
+                "Offline Chinese voice (one female speaker); nothing leaves this device."
+            } else {
+                "Offline Chinese voice; its runtime pack is not published yet (developers: set TSUBAME_MATCHA_PYTHON and TSUBAME_MATCHA_MODEL_DIR)."
+            },
+        ),
     ]
 }
 
@@ -311,16 +357,21 @@ pub fn builtin_provider_models(provider_id: &str) -> Vec<ModelDescriptor> {
             ("large-v3", "Whisper Large v3"),
             ("medium", "Whisper Medium"),
             ("small", "Whisper Small"),
+            (
+                JAPANESE_FASTER_WHISPER_MODEL,
+                "Kotoba Whisper v2.0 (Japanese, default for ja)",
+            ),
         ],
         "local.sensevoice" => vec![("iic/SenseVoiceSmall", "SenseVoice Small")],
         "local.apple-speech" => vec![("speech-transcriber", "Apple SpeechTranscriber")],
         EDGE_TTS_PROVIDER_ID => vec![(EDGE_TTS_MODEL_ID, "Microsoft Edge online voices")],
+        MATCHA_TTS_PROVIDER_ID => vec![(MATCHA_TTS_MODEL_ID, "Matcha zh-baker + Vocos (Chinese)")],
         _ => vec![],
     };
-    let (capability, owned_by) = if provider_id == EDGE_TTS_PROVIDER_ID {
-        ("speech.tts", "microsoft")
-    } else {
-        ("speech.asr", "local")
+    let (capability, owned_by) = match provider_id {
+        EDGE_TTS_PROVIDER_ID => ("speech.tts", "microsoft"),
+        MATCHA_TTS_PROVIDER_ID => ("speech.tts", "local"),
+        _ => ("speech.asr", "local"),
     };
 
     model_ids
@@ -784,6 +835,21 @@ mod tests {
     }
 
     #[test]
+    fn japanese_defaults_to_kotoba_on_faster_whisper() {
+        let models = builtin_provider_models("local.faster-whisper");
+        let pick = |lang| default_local_asr_model("local.faster-whisper", lang, &models);
+        assert_eq!(pick(Some("ja")), JAPANESE_FASTER_WHISPER_MODEL);
+        assert_eq!(pick(Some("ja-JP")), JAPANESE_FASTER_WHISPER_MODEL);
+        assert_eq!(pick(Some("zh")), "large-v3-turbo");
+        assert_eq!(pick(None), "large-v3-turbo");
+        let sense = builtin_provider_models("local.sensevoice");
+        assert_eq!(
+            default_local_asr_model("local.sensevoice", Some("ja"), &sense),
+            "iic/SenseVoiceSmall"
+        );
+    }
+
+    #[test]
     fn edge_tts_is_an_opt_in_cloud_tts_provider() {
         let edge = builtin_local_providers()
             .into_iter()
@@ -803,13 +869,25 @@ mod tests {
                     .effective_capabilities
                     .contains(&"speech.asr".to_string())
             });
-            assert_eq!(asr, provider.id != EDGE_TTS_PROVIDER_ID, "{}", provider.id);
+            let tts =
+                [EDGE_TTS_PROVIDER_ID, MATCHA_TTS_PROVIDER_ID].contains(&provider.id.as_str());
+            assert_eq!(asr, !tts, "{}", provider.id);
             if provider.id != EDGE_TTS_PROVIDER_ID {
                 assert_eq!(data_flow(&provider), "local", "{}", provider.id);
             }
         }
         let target = provider_target(&edge, &models[0]);
         assert_eq!(target.data_flow, "cloud");
+    }
+
+    #[test]
+    fn matcha_is_a_local_tts_provider() {
+        let matcha = builtin_provider(MATCHA_TTS_PROVIDER_ID).unwrap();
+        assert_eq!(matcha.kind, MATCHA_TTS_KIND);
+        assert_eq!(data_flow(&matcha), "local");
+        let models = builtin_provider_models(MATCHA_TTS_PROVIDER_ID);
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].effective_capabilities, vec!["speech.tts"]);
     }
 
     #[test]

@@ -265,7 +265,7 @@ Deviations / limits of this implementation (PR #10):
 - Spatial follow: default mode `source_trajectory` (`concurrent` available).
 - Drift: cumulative drift > 4000 ms is **flagged only** (`drift_exceeded`); the user
   chooses to shorten the translation or skip the sentence. Nothing is cut or sped up.
-- Chinese target: `zh-Hans` by default, `zh-Hant` available.
+- Chinese target: `zh-Hans` by default, `zh-Hant` available. The prompt names the script with examples, and every returned line then goes through OpenCC (`ferrous-opencc`, pure Rust, Apache-2.0): `t2s` for `zh-Hans`, `s2t` for `zh-Hant` (`translate::to_target_script`). Small local models otherwise copy Japanese kanji or drift into the other script.
 - First remote TTS: the OpenAI-compatible adapter (provider-agnostic).
 
 ## Implementation deviations (PR #10)

@@ -56,6 +56,7 @@
       "../../workers/dubber/spatial/": "workers/dubber/spatial/",
       "../../workers/dubber/tsubame_worker/": "workers/dubber/tsubame_worker/",
       "../../workers/tts/edge_tts_worker.py": "workers/tts/edge_tts_worker.py",
+      "../../workers/tts/matcha_tts_worker.py": "workers/tts/matcha_tts_worker.py",
       "../../workers/tts/outbound_redact.py": "workers/tts/outbound_redact.py"
     }
   }

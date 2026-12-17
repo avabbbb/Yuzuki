@@ -87,6 +87,8 @@ YUZUKI 不自带词典数据。在 设置 → 离线词典 中导入：
 ### 4.7 配音与导出
 
 - 为句子生成 TTS 配音，可单句重生成。可选「Edge TTS (online)」：在设置中手动安装 runtime.edge-tts 运行时包后使用；它需要联网，并把每句译文（已去掉网址、邮箱、电话等）发送到微软的在线语音服务，不是离线语音，也不会自动启用。
+- 「Matcha TTS (offline Chinese)」：离线中文女声，不联网、文字不离开本机，CPU 上合成远快于实时；目前还没有发布运行时包，仅开发者设置 TSUBAME_MATCHA_PYTHON 与 TSUBAME_MATCHA_MODEL_DIR 后可用。
+- 识别日语时若没选模型，Faster-Whisper 默认使用 kotoba-whisper-v2.0（日语专项蒸馏模型）。
 - Pushed / drift 徽章提示配音被推后或超时，可缩短译文或跳过该句。
 - 导出字幕或混音音频。
 
@@ -106,5 +108,5 @@ YUZUKI 不自带词典数据。在 设置 → 离线词典 中导入：
 ## 7. 已知限制
 
 - 安装包尚未做代码签名 / 公证，系统可能提示未知开发者。
-- 离线本地 TTS 运行时包（IndexTTS）尚未提供；目前可用的 Edge TTS (online) 是云端语音，输出 24 kHz，约 11 kHz 以上高频缺失。
+- 离线本地 TTS 运行时包尚未发布：Matcha TTS 的适配器已就绪，但需要开发者自行配置 Python 与模型目录；Edge TTS (online) 是云端语音，输出 24 kHz，约 11 kHz 以上高频缺失。
 - 词典需用户自行下载导入。

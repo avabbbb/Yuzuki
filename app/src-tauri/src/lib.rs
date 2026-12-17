@@ -564,10 +564,11 @@ async fn run_transcription(
         }
 
         let allowed_models = builtin_provider_models(&provider_id);
-        let default_model = allowed_models
-            .first()
-            .map(|model| model.model_id.clone())
-            .unwrap_or_default();
+        let default_model = providers::default_local_asr_model(
+            &provider_id,
+            input.language.as_deref(),
+            &allowed_models,
+        );
         let resolved_model = if model_id.trim().is_empty() {
             default_model
         } else {

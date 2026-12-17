@@ -915,3 +915,25 @@ print(json.dumps({"ok": True, "format": "mp3", "bytes": 1}))
     // Temp MP3/WAV files never outlive a synthesis.
     assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0);
 }
+
+#[test]
+fn matcha_request_maps_speed_and_rejects_design_voices() {
+    let mut request = TtsRequest {
+        contract_version: 1,
+        model_id: crate::providers::MATCHA_TTS_MODEL_ID.into(),
+        text: " 出门时别忘了带伞。 ".into(),
+        language: "zh-Hans".into(),
+        voice_kind: "preset".into(),
+        preset_voice: String::new(),
+        design_prompt: String::new(),
+        params: serde_json::json!({ "speed": "3" }),
+        take: 1,
+    };
+    let body = matcha_worker_request(&request, Path::new("/m"), Path::new("/o.wav")).unwrap();
+    assert_eq!(body["text"], "出门时别忘了带伞。");
+    assert_eq!(body["speed"], 2.0);
+    assert_eq!(body["model_dir"], "/m");
+    request.voice_kind = "design".into();
+    let error = matcha_worker_request(&request, Path::new("/m"), Path::new("/o.wav")).unwrap_err();
+    assert_eq!(error.code, "provider_unavailable");
+}

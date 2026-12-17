@@ -18,6 +18,8 @@ tauri-plugin-dialog = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 serde = { version = "1", features = ["derive"] }
+# Pure-Rust OpenCC (Apache-2.0): forces a translation into the script the target asks for.
+ferrous-opencc = "0.4"
 rusqlite = { version = "0.32", features = ["bundled"] }
 
 serde_json = "1"

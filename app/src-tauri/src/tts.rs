@@ -493,7 +493,18 @@ fn redacted_tail(bytes: &[u8]) -> String {
 
 /// Maps the worker's one JSON line to the MP3 byte count or a TtsError
 /// (network | invalid_input | synthesis_failed; network is retryable).
+#[cfg(test)]
 pub(crate) fn parse_edge_worker_output(stdout: &[u8], stderr: &[u8]) -> Result<u64, TtsError> {
+    parse_worker_output("Edge TTS", stdout, stderr)
+}
+
+/// One-shot TTS worker protocol shared by Edge and Matcha: the last stdout
+/// line is {"ok":true,"bytes":N} or {"ok":false,"error":{code,message}}.
+pub(crate) fn parse_worker_output(
+    label: &str,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> Result<u64, TtsError> {
     let text = String::from_utf8_lossy(stdout);
     let parsed = text
         .lines()
@@ -519,12 +530,12 @@ pub(crate) fn parse_edge_worker_output(stdout: &[u8], stderr: &[u8]) -> Result<u
                 .unwrap_or("synthesis_failed");
             let message = field("message")
                 .and_then(Value::as_str)
-                .unwrap_or("Edge TTS worker failed");
+                .unwrap_or("worker failed");
             let retryable =
                 code == "network" || field("retryable").and_then(Value::as_bool).unwrap_or(false);
             Err(TtsError::new(
                 code,
-                format!("Edge TTS: {}", crate::redact::for_cloud(message)),
+                format!("{label}: {}", crate::redact::for_cloud(message)),
                 retryable,
             ))
         }
@@ -533,9 +544,9 @@ pub(crate) fn parse_edge_worker_output(stdout: &[u8], stderr: &[u8]) -> Result<u
             Err(TtsError::new(
                 "synthesis_failed",
                 if tail.is_empty() {
-                    "Edge TTS worker returned no result".to_string()
+                    format!("{label} worker returned no result")
                 } else {
-                    format!("Edge TTS worker returned no result: {tail}")
+                    format!("{label} worker returned no result: {tail}")
                 },
                 false,
             ))
@@ -566,14 +577,17 @@ async fn edge_poll_pause() {
     let _ = tauri::async_runtime::spawn_blocking(|| std::thread::sleep(EDGE_TTS_POLL)).await;
 }
 
-impl EdgeTts {
-    async fn run_worker(
-        &self,
-        python: &Path,
-        script: &Path,
-        payload: &[u8],
-        sink: &dyn ProgressSink,
-    ) -> Result<u64, TtsError> {
+/// Runs one TTS worker: JSON request on stdin, one JSON line back, bounded by
+/// `timeout`, killed on cancel.
+async fn run_tts_worker(
+    label: &str,
+    python: &Path,
+    script: &Path,
+    payload: &[u8],
+    timeout: Duration,
+    sink: &dyn ProgressSink,
+) -> Result<u64, TtsError> {
+    {
         use std::process::{Command, Stdio};
         let mut command = Command::new(python);
         command
@@ -597,7 +611,7 @@ impl EdgeTts {
         let mut child = command.spawn().map_err(|e| {
             TtsError::new(
                 "provider_unavailable",
-                format!("cannot start the Edge TTS worker: {e}"),
+                format!("cannot start the {label} worker: {e}"),
                 false,
             )
         })?;
@@ -618,10 +632,14 @@ impl EdgeTts {
             if sink.is_cancelled() {
                 break Err(TtsError::new("cancelled", "synthesis was cancelled", true));
             }
-            if started.elapsed() > self.timeout {
+            if started.elapsed() > timeout {
                 break Err(TtsError::new(
-                    "network",
-                    "Edge TTS did not answer in time (check the internet connection or proxy)",
+                    if label == "Edge TTS" {
+                        "network"
+                    } else {
+                        "synthesis_failed"
+                    },
+                    format!("{label} did not answer in time"),
                     true,
                 ));
             }
@@ -634,7 +652,7 @@ impl EdgeTts {
         let stdout = stdout.join().unwrap_or_default();
         let stderr = stderr.join().unwrap_or_default();
         outcome?;
-        let bytes = parse_edge_worker_output(&stdout, &stderr)?;
+        let bytes = parse_worker_output(label, &stdout, &stderr)?;
         written.map_err(TtsError::io)?;
         Ok(bytes)
     }
@@ -695,13 +713,115 @@ impl TtsAdapter for EdgeTts {
             };
             std::fs::create_dir_all(&dir).map_err(TtsError::io)?;
             sink.progress("edge-tts", 0, 0);
-            let result = match self.run_worker(&python, &script, &payload, sink).await {
-                Ok(_) => decode_edge_mp3(&mp3, &wav, sink),
-                Err(error) => Err(error),
-            };
+            let result =
+                match run_tts_worker("Edge TTS", &python, &script, &payload, self.timeout, sink)
+                    .await
+                {
+                    Ok(_) => decode_edge_mp3(&mp3, &wav, sink),
+                    Err(error) => Err(error),
+                };
             for path in [mp3.clone(), wav, mp3.with_extension("mp3.part")] {
                 let _ = std::fs::remove_file(path);
             }
+            result
+        }
+    }
+}
+
+// ----- Matcha TTS (offline, sherpa-onnx) -----
+
+pub const MATCHA_TTS_ADAPTER_VERSION: &str = "matcha/worker@1;zh-baker;vocos-22khz";
+const MATCHA_TTS_WORKER: &str = "matcha_tts_worker.py";
+const MATCHA_TTS_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// LOCAL voice: one-shot workers/tts/matcha_tts_worker.py. One Chinese
+/// female speaker, so the profile's preset voice is ignored; `speed`
+/// (0.5..=2.0) maps to Matcha's length scale. Writes 22.05 kHz PCM WAV.
+#[derive(Default)]
+pub struct MatchaTts {
+    /// None: resolve TSUBAME_MATCHA_PYTHON / TSUBAME_MATCHA_MODEL_DIR.
+    pub runtime: Option<(PathBuf, PathBuf)>,
+    pub script: Option<PathBuf>,
+    pub work_dir: Option<PathBuf>,
+}
+
+pub(crate) fn matcha_worker_request(
+    request: &TtsRequest,
+    model_dir: &Path,
+    output_path: &Path,
+) -> Result<Value, TtsError> {
+    if request.voice_kind != "preset" {
+        return Err(TtsError::new(
+            "provider_unavailable",
+            "Matcha TTS has one built-in voice; a text-designed voice needs a Provider that supports voice design",
+            false,
+        ));
+    }
+    let text = request.text.trim();
+    if text.is_empty() {
+        return Err(TtsError::input("segment text is empty"));
+    }
+    let speed = match request.params.get("speed") {
+        Some(Value::Number(number)) => number.as_f64(),
+        Some(Value::String(text)) => text.trim().parse::<f64>().ok(),
+        _ => None,
+    }
+    .filter(|value| value.is_finite())
+    .unwrap_or(1.0)
+    .clamp(0.5, 2.0);
+    Ok(serde_json::json!({
+        "contract_version": 1,
+        "text": text,
+        "speed": speed,
+        "model_dir": model_dir.to_string_lossy(),
+        "output_path": output_path.to_string_lossy(),
+    }))
+}
+
+impl TtsAdapter for MatchaTts {
+    fn adapter_version(&self) -> &'static str {
+        MATCHA_TTS_ADAPTER_VERSION
+    }
+
+    #[allow(clippy::manual_async_fn)]
+    fn synthesize<'a>(
+        &'a self,
+        request: &'a TtsRequest,
+        sink: &'a dyn ProgressSink,
+    ) -> impl Future<Output = Result<Vec<u8>, TtsError>> + Send + 'a {
+        async move {
+            check_cancelled(sink)?;
+            let (python, model_dir) = match &self.runtime {
+                Some(runtime) => runtime.clone(),
+                None => crate::runtime::resolve_matcha_tts()
+                    .map_err(|e| TtsError::new("provider_unavailable", e, false))?,
+            };
+            let dir = self.work_dir.clone().unwrap_or_else(|| {
+                crate::data_root::get()
+                    .map(|root| root.join("cache").join("tts-matcha"))
+                    .unwrap_or_else(|| std::env::temp_dir().join("yuzuki-tts-matcha"))
+            });
+            let wav = dir.join(format!("{}.wav", uuid::Uuid::new_v4()));
+            let payload = serde_json::to_vec(&matcha_worker_request(request, &model_dir, &wav)?)
+                .map_err(TtsError::io)?;
+            let script = match &self.script {
+                Some(script) => script.clone(),
+                None => crate::asr::worker_script_in("tts", MATCHA_TTS_WORKER)
+                    .map_err(|e| TtsError::new("provider_unavailable", e, false))?,
+            };
+            std::fs::create_dir_all(&dir).map_err(TtsError::io)?;
+            sink.progress("matcha", 0, 0);
+            let result = run_tts_worker(
+                "Matcha TTS",
+                &python,
+                &script,
+                &payload,
+                MATCHA_TTS_TIMEOUT,
+                sink,
+            )
+            .await
+            .and_then(|_| std::fs::read(&wav).map_err(TtsError::io));
+            let _ = std::fs::remove_file(&wav);
             result
         }
     }
@@ -716,6 +836,8 @@ pub enum AnyTtsAdapter {
     Mock(MockTts),
     /// Opt-in cloud voice (Provider kind edge-tts).
     EdgeTts(EdgeTts),
+    /// Offline Chinese voice (Provider kind sherpa-matcha).
+    Matcha(MatchaTts),
 }
 
 pub fn adapter_for_provider(
@@ -727,6 +849,7 @@ pub fn adapter_for_provider(
             OpenAiCompatibleTts::from_provider(provider, secret),
         )),
         crate::providers::EDGE_TTS_KIND => Ok(AnyTtsAdapter::EdgeTts(EdgeTts::default())),
+        crate::providers::MATCHA_TTS_KIND => Ok(AnyTtsAdapter::Matcha(MatchaTts::default())),
         other => Err(TtsError::new(
             "provider_unavailable",
             format!("provider adapter {other} does not implement speech.tts yet"),
@@ -741,6 +864,7 @@ impl TtsAdapter for AnyTtsAdapter {
             Self::OpenAiCompatible(adapter) => adapter.adapter_version(),
             Self::Mock(adapter) => adapter.adapter_version(),
             Self::EdgeTts(adapter) => adapter.adapter_version(),
+            Self::Matcha(adapter) => adapter.adapter_version(),
         }
     }
 
@@ -755,6 +879,7 @@ impl TtsAdapter for AnyTtsAdapter {
                 Self::OpenAiCompatible(adapter) => adapter.synthesize(request, sink).await,
                 Self::Mock(adapter) => adapter.synthesize(request, sink).await,
                 Self::EdgeTts(adapter) => adapter.synthesize(request, sink).await,
+                Self::Matcha(adapter) => adapter.synthesize(request, sink).await,
             }
         }
     }

@@ -388,6 +388,26 @@ pub struct Validated {
     pub overlong: Vec<i64>,
 }
 
+/// Small models drift between scripts (qwen2.5:1.5b copies Japanese kanji
+/// into "Simplified" lines); the prompt asks for the script and this enforces
+/// it with OpenCC: zh-Hans lines go through t2s, zh-Hant lines through s2t.
+/// Other targets, and a converter that fails to load, pass text through.
+pub fn to_target_script(target_language: &str, text: &str) -> String {
+    use ferrous_opencc::{config::BuiltinConfig, OpenCC};
+    use std::sync::OnceLock;
+    static T2S: OnceLock<Option<OpenCC>> = OnceLock::new();
+    static S2T: OnceLock<Option<OpenCC>> = OnceLock::new();
+    let (cell, config) = match target_language {
+        "zh-Hans" => (&T2S, BuiltinConfig::T2s),
+        "zh-Hant" => (&S2T, BuiltinConfig::S2t),
+        _ => return text.to_string(),
+    };
+    match cell.get_or_init(|| OpenCC::from_config(config).ok()) {
+        Some(converter) => converter.convert(text),
+        None => text.to_string(),
+    }
+}
+
 /// Validates parsed items against the request: unknown, duplicate and
 /// missing/empty ids are dropped; items without a `text` string are dropped;
 /// runaway (over-long) translations are reported in `overlong`.
@@ -427,7 +447,7 @@ pub fn validate(request: &TranslateRequest, parsed: &[RawTranslation]) -> Valida
         out.lines.push(TranslatedLine {
             segment_id: id,
             base_revision: item.revision,
-            text: text.to_string(),
+            text: to_target_script(&request.target_language, text),
         });
     }
     let missing = request
@@ -854,6 +874,17 @@ mod tests {
         assert!(!system_prompt(Some("ja"), "en").contains("9. "));
         assert!(system.contains("Glossary"));
         assert!(system.contains("\"translations\""));
+    }
+
+    #[test]
+    fn translations_are_forced_into_the_target_script() {
+        assert_eq!(
+            to_target_script("zh-Hans", "今天東京從早上到下午會有雲"),
+            "今天东京从早上到下午会有云"
+        );
+        assert_eq!(to_target_script("zh-Hant", "东京会下雨"), "東京會下雨");
+        assert_eq!(to_target_script("ja", "東京會"), "東京會");
+        assert_eq!(to_target_script("zh-Hans", ""), "");
     }
 
     #[test]

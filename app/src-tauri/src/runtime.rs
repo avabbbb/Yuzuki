@@ -1368,6 +1368,30 @@ pub fn resolve_edge_tts_python() -> Result<PathBuf, String> {
     resolve_edge_tts_python_in(root(), &env_lookup)
 }
 
+/// Matcha TTS (sherpa-onnx). No runtime pack is published yet, so only the
+/// developer overrides enable it: a Python with sherpa-onnx + soundfile, and
+/// a directory holding model-steps-3.onnx, lexicon.txt, tokens.txt, the dict/
+/// folder, the *.fst rule files and vocos-22khz-univ.onnx.
+pub const ENV_MATCHA_PYTHON: &str = "TSUBAME_MATCHA_PYTHON";
+pub const ENV_MATCHA_MODEL_DIR: &str = "TSUBAME_MATCHA_MODEL_DIR";
+
+pub fn resolve_matcha_tts_in(
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<(PathBuf, PathBuf), String> {
+    let python = env(ENV_MATCHA_PYTHON).filter(|v| !v.trim().is_empty());
+    let model = env(ENV_MATCHA_MODEL_DIR).filter(|v| !v.trim().is_empty());
+    match (python, model) {
+        (Some(python), Some(model)) => Ok((PathBuf::from(python), PathBuf::from(model))),
+        _ => Err(format!(
+            "Matcha TTS has no runtime pack yet; set {ENV_MATCHA_PYTHON} and {ENV_MATCHA_MODEL_DIR}"
+        )),
+    }
+}
+
+pub fn resolve_matcha_tts() -> Result<(PathBuf, PathBuf), String> {
+    resolve_matcha_tts_in(&env_lookup)
+}
+
 /// GPU pack: the NVIDIA cuBLAS/cuDNN/NVRTC DLLs that the BASE pack's
 /// ctranslate2 loads on CUDA. Requires runtime.faster-whisper.
 pub const FASTER_WHISPER_CUDA: &str = "runtime.faster-whisper.cuda";
