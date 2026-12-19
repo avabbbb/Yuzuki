@@ -6,12 +6,12 @@ on:
       - "app/**"
       - ".github/workflows/build-installers.yml"
       - ".github/workflows/release-desktop.yml"
+      - ".github/workflows/nightly.yml"
       - "scripts/generate-release-config.mjs"
       - "crates/**"
       - "Cargo.lock"
       - "scripts/build-sidecars.mjs"
-  push:
-    branches: [main]
+  # main is built once a night by nightly.yml instead of on every push.
   workflow_dispatch:
 
 permissions:
@@ -48,6 +48,8 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: ". -> target"
+          # Shared with nightly.yml, which saves it on main every night.
+          shared-key: installers-${{ matrix.target }}
       - name: Install frontend dependencies
         run: npm ci
         working-directory: app

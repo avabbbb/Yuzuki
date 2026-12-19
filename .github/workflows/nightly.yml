@@ -1,0 +1,138 @@
+# Nightly unsigned installers for Windows, macOS and Linux, built from main.
+#
+# Kept out of the way of CI:
+# - runs at 04:00 Hong Kong time, when nobody is pushing;
+# - builds only, no tests (desktop-check already tested every commit);
+# - skips entirely when main has not moved since the last successful nightly,
+#   so a quiet day costs one ~10 s Ubuntu job;
+# - its own concurrency group, so it never cancels or queues behind CI.
+# Artifacts are unsigned test installers, kept 7 days. They are never
+# offered to installed apps as updates.
+name: nightly
+
+on:
+  schedule:
+    # 20:00 UTC = 04:00 Asia/Hong_Kong (UTC+8, no DST).
+    - cron: "0 20 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Build even when main has not changed since the last nightly
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    if: github.repository == 'avabbbb/Yuzuki'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.check.outputs.build }}
+      stamp: ${{ steps.check.outputs.stamp }}
+    steps:
+      - id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          last=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow nightly.yml --branch main \
+            --status success --limit 1 --json headSha --jq '.[0].headSha // ""')
+          echo "stamp=$(date -u +%Y%m%d)-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          if [ "$FORCE" = "true" ] || [ "$last" != "$GITHUB_SHA" ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "Building ${GITHUB_SHA::7} (last nightly: ${last:-none})."
+          else
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "main is still ${GITHUB_SHA::7}, already built by the last nightly. Skipping."
+          fi
+
+  installers:
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Windows x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bundle: nsis
+          - label: macOS Apple Silicon
+            os: macos-15
+            target: aarch64-apple-darwin
+            bundle: dmg
+          - label: macOS Intel
+            os: macos-15-intel
+            target: x86_64-apple-darwin
+            bundle: dmg
+          - label: Linux x64
+            # Oldest supported runner: the AppImage then runs on older glibc too.
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            bundle: deb,appimage
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Tauri Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf libasound2-dev
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      # Same key as build-installers, so PR installer builds start warm from
+      # what the nightly saved on main.
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+          shared-key: installers-${{ matrix.target }}
+      - name: Install frontend dependencies
+        run: npm ci
+        working-directory: app
+      - name: Generate platform icons
+        run: npm run tauri -- icon src-tauri/icons/icon.png
+        working-directory: app
+      - name: Prepare platform icon bundle config
+        run: node scripts/generate-preview-config.mjs
+      - name: Build yuzuki CLI and MCP sidecars
+        run: node scripts/build-sidecars.mjs --target ${{ matrix.target }}
+      - id: tauri
+        uses: tauri-apps/tauri-action@v1
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && '-' || '' }}
+        with:
+          projectPath: app
+          args: --target ${{ matrix.target }} --bundles ${{ matrix.bundle }} --config src-tauri/tauri.preview.conf.json
+      - id: files
+        name: List the installers
+        shell: bash
+        env:
+          PATHS: ${{ steps.tauri.outputs.artifactPaths }}
+        run: |
+          {
+            echo "paths<<EOF"
+            echo "$PATHS" | jq -r '.[]'
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YUZUKI-nightly-${{ needs.changes.outputs.stamp }}-${{ matrix.target }}
+          path: ${{ steps.files.outputs.paths }}
+          retention-days: 7
+          if-no-files-found: error

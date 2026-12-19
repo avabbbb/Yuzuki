@@ -6,9 +6,19 @@ This workflow is intentionally separate from Runtime Bootstrap (model downloads,
 Python workers, FFmpeg). It can package the current Desktop UI and included
 Rust code, but **cannot** make missing local model runtimes magically work.
 
-- `.github/workflows/build-installers.yml`: PR/main/manual runs build an NSIS
+- `.github/workflows/build-installers.yml`: PR and manual runs build an NSIS
   Windows x64 `.exe`, macOS arm64 `.dmg`, and macOS Intel `.dmg`.
-  Outputs are ephemeral Actions artifacts, not published updates.
+  Outputs are ephemeral Actions artifacts, not published updates. Pushes to
+  main no longer trigger it; the nightly builds main instead.
+- `.github/workflows/nightly.yml`: at 04:00 Hong Kong time (cron `0 20 * * *`
+  UTC) builds main for Windows x64 (`.exe`), macOS arm64 and Intel (`.dmg`,
+  ad-hoc signed) and Linux x64 (`.deb`, `.AppImage`, on ubuntu-22.04). It
+  runs no tests and skips every build job when main's commit already passed
+  the last successful nightly (a ~10 s Ubuntu check); `Run workflow` with
+  `force` builds anyway. Its own concurrency group keeps it off CI's queue.
+  Artifacts `YUZUKI-nightly-<YYYYMMDD>-<sha7>-<target>` are unsigned, kept 7
+  days, and never updater targets. It saves the Rust cache under
+  `installers-<target>`, which PR installer builds reuse.
 - `.github/workflows/release-desktop.yml`: tags `vX.Y.Z` build those
   platforms with a Tauri updater signature, upload updater bundles plus
   `latest.json` to a **draft** GitHub Release, and keep it unpublished until
